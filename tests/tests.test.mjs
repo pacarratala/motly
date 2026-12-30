@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { LECONS, MODULES, MOTS, PAR_MOT, installerCarnet } from "../js/mots.js";
 import { IDEES, chercherIdee } from "../js/idees.js";
+import * as A from "../js/atelier.js";
 import { premierRappel, lienGoogleAgenda, fichierAgenda } from "../js/rappel.js";
 import * as P from "../js/progression.js";
 import { creerQuestion, corriger, decouper, quizLecon, quizRevision, categorie, sontProches, nouvelEtat, validerSeance } from "../js/quiz.js";
@@ -260,4 +261,42 @@ test("rappel : premier rendez-vous à venir, répété chaque jour", () => {
   const ics = fichierAgenda("08:00", "https://pacarratala.github.io/motly/", midi);
   for (const l of ["DTSTART:20270101T080000", "RRULE:FREQ=DAILY", "TRIGGER:PT0M"]) assert.ok(ics.includes(`\r\n${l}\r\n`), l);
   assert.ok(ics.split("\r\n").every((l) => Buffer.byteLength(l) <= 75));
+});
+
+test("développer : sujets, étapes et relances complets", () => {
+  assert.equal(new Set(A.SUJETS).size, A.SUJETS.length);
+  for (const s of A.SUJETS) assert.ok(s.endsWith("?") && s.length <= 160, s);
+  assert.equal(A.ETAPES.length, 4);
+  for (const e of A.ETAPES) assert.ok(e.formules.length >= 4 && e.formules.some((f) => e.exemple.startsWith(f)), e.nom);
+  const tirage = A.tirerRelances(() => 0.99);
+  assert.deepEqual(tirage.map((r, i) => A.RELANCES[i].includes(r)), [true, true, true]);
+  assert.equal(A.choisirSujet(A.SUJETS.slice(1)), A.SUJETS[0]);
+  assert.notEqual(A.choisirSujet(A.SUJETS, A.SUJETS[0], () => 0), A.SUJETS[0]);
+});
+
+test("développer : insertion d'une formule ou d'un mot dans la phrase", () => {
+  const cas = [
+    ["", 0, 0, "Je pense que", "Je pense que ", 13],
+    ["c'est utile", 0, 0, "En effet,", "En effet, c'est utile", 10],
+    ["Il faut agir.", 13, 13, "Dès lors,", "Il faut agir. Dès lors, ", 24],
+    ["Il faut agir,", 13, 13, "Je pense que", "Il faut agir, je pense que ", 27],
+    ["Voici un problème.", 9, 17, "écueil", "Voici un écueil.", 15],
+    ["C'est l'", 8, 8, "enjeu", "C'est l'enjeu ", 14],
+  ];
+  for (const [texte, d, f, ajout, attendu, position] of cas) assert.deepEqual(A.inserer(texte, d, f, ajout), { texte: attendu, position });
+  assert.equal(A.amorce("La semaine dernière, j'ai terminé, en une matinée"), "La semaine dernière, j'ai terminé…");
+  assert.equal(A.enTexte(["Un", "Deux.", "Trois ?"]), "Un. Deux. Trois ?");
+});
+
+test("développer : brouillon repris, développement gardé, relu et supprimé", () => {
+  const textes = ["Un", "Deux", "Trois <b>", "Quatre"];
+  assert.deepEqual(A.validerBrouillon({ sujet: "S ?", textes, etape: 5 }), { sujet: "S ?", textes, etape: 5 });
+  assert.equal(A.validerBrouillon({ sujet: "S ?", textes: ["Un", " ", "", ""], etape: 4 }).etape, 1);
+  for (const b of [null, {}, { sujet: "S", textes: ["a"], etape: 0 }, { sujet: "S", textes, etape: 6 }, { sujet: "", textes, etape: 0 }]) assert.equal(A.validerBrouillon(b), null);
+  const p = P.noterDeveloppement(P.progressionVide(), { sujet: "S ?", textes, etape: 5 }, 1000);
+  assert.deepEqual([p.developpements, p.jours], [[{ jour: 1000, sujet: "S ?", textes }], [1000]]);
+  assert.deepEqual(P.validerSauvegarde(JSON.parse(JSON.stringify(p)), PAR_MOT, 60), p);
+  assert.deepEqual(P.retirerDeveloppement(p, 0).developpements, []);
+  assert.deepEqual(P.validerSauvegarde({ ...p, developpements: [3, { sujet: "x" }] }, PAR_MOT, 60).developpements, []);
+  assert.deepEqual(P.noterDeveloppement(p, { sujet: "S", textes: ["", "", "", ""] }, 1001), p);
 });

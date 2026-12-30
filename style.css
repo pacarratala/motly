@@ -186,6 +186,39 @@ button.lien { width: 100%; border: 0; background: none; color: inherit; font: in
 .mesure .empile, .mesure .champs { margin-top: 1rem; }
 .outils { display: flex; }
 
+/* Développer une idée */
+.atelier-lien { display: flex; align-items: center; gap: 0.75rem; min-height: 5rem; border-top: 1px solid var(--encre); }
+.atelier-lien .intitule b { font-size: 1.5rem; }
+.atelier-lien .icone { width: 1.25rem; color: var(--gris); }
+.question h1.consigne { font: 400 1.875rem/1.2 var(--serif); letter-spacing: -0.02em; color: var(--encre); text-wrap: balance; }
+.consigne + .calme { margin-top: 0.375rem; }
+.etape { margin-top: 1.25rem; }
+.fil { margin-top: 0.75rem; padding-left: 0.875rem; border-left: 2px solid var(--rouge); font: 400 1rem/1.5 var(--serif); }
+.fil li:not(:last-child) { color: var(--gris); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.formules { margin-top: 1rem; }
+.formules button, #mots-trouves button { min-height: 2.75rem; padding: 0 0.75rem; font-size: 1rem; }
+.manque summary { color: var(--gris); }
+.manque .icone { width: 1.25rem; }
+.manque[open] summary .icone { transform: rotate(45deg); }
+.formules + .manque { margin-top: 1rem; }
+.manque[open] summary { border-color: transparent; }
+.manque .recherche { margin-bottom: 0; }
+.manque .reserve { margin-top: 0.75rem; }
+.manque .calme { padding: 0.5rem 0; }
+.manque .exemple { margin: 0; padding-bottom: 1rem; }
+.plan { margin-top: 1.5rem; border-top: 1px solid var(--encre); }
+.plan li { display: grid; gap: 0.125rem; padding: 0.75rem 0; border-bottom: 1px solid var(--trait); }
+.plan small { color: var(--gris); font-size: 0.9375rem; }
+.plan b { font: 400 1.1875rem/1.35 var(--serif); }
+.chrono { margin-top: 1rem; font: 400 3rem/1.1 var(--serif); font-variant-numeric: tabular-nums lining-nums; }
+.atelier .actions > .calme { margin-bottom: 1rem; }
+.atelier audio { display: block; width: 100%; margin-bottom: 1rem; }
+.faits { margin-top: 1.5rem; }
+.faits summary { padding: 0.75rem 0; }
+.faits summary small { flex: none; }
+.atelier .hero > .def { margin-top: 1.25rem; padding-top: 1.25rem; color: var(--encre); }
+.faits .def { margin-top: 0; padding-top: 0.5rem; border: 0; font-size: 1.1875rem; }
+
 /* Suivi */
 .mesure { padding: 1.25rem 0 1.75rem; border-top: 1px solid var(--trait); }
 .titre + .mesure { border-color: var(--encre); }

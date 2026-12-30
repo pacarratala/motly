@@ -1,4 +1,5 @@
 // Progression et répétition espacée. Fonctions pures : aucune dépendance au navigateur.
+import { ETAPES, auPropre } from "./atelier.js";
 
 // Nombre de jours avant la prochaine révision, selon le palier atteint.
 export const INTERVALLES = [1, 3, 7, 16, 35, 90, 180];
@@ -16,8 +17,9 @@ export function numeroJour(date = new Date()) {
 // bilans   : dernier bilan de chaque module { jour, justes, total }
 // carnet   : mots ajoutés par l'utilisateur
 // phrases  : phrase écrite par l'utilisateur pour chaque mot, le mot reconnu entre crochets
+// developpements : idées développées dans l'atelier { jour, sujet, textes }, la plus récente à la fin
 export function progressionVide() {
-  return { version: 1, mots: {}, lecons: [], jours: [], derniereLecon: null, journal: {}, bilans: {}, carnet: [], phrases: {} };
+  return { version: 1, mots: {}, lecons: [], jours: [], derniereLecon: null, journal: {}, bilans: {}, carnet: [], phrases: {}, developpements: [] };
 }
 
 function noterActivite(p, jour, { r = 0, j = 0, l = 0 }) {
@@ -142,6 +144,20 @@ export function noterPhrase(p, mot, saisie) {
   return { ...p, phrases: texte ? { ...phrases, [mot]: reperer(texte, mot) } : phrases };
 }
 
+// ---------- Développements ----------
+
+function unDeveloppement(d) {
+  const sujet = auPropre(d?.sujet, 160);
+  const textes = Array.isArray(d?.textes) ? d.textes.map((t) => auPropre(t)) : [];
+  return sujet && textes.length === ETAPES.length && textes.every(Boolean) && entier(d.jour) ? { jour: d.jour, sujet, textes } : null;
+}
+
+export function noterDeveloppement(p, { sujet, textes }, jour) {
+  const d = unDeveloppement({ jour, sujet, textes });
+  return d ? noterActivite({ ...p, developpements: [...p.developpements, d] }, jour, {}) : p;
+}
+export const retirerDeveloppement = (p, i) => ({ ...p, developpements: p.developpements.filter((_, k) => k !== i) });
+
 // ---------- Suivi ----------
 
 // Jours consécutifs d'activité. La série tient encore si la séance du jour n'est pas faite.
@@ -254,5 +270,6 @@ export function validerSauvegarde(brut, motsConnus, totalLecons) {
     bilans,
     carnet: carnet.filter((c) => mots[c.mot]),
     phrases,
+    developpements: (Array.isArray(brut.developpements) ? brut.developpements : []).map(unDeveloppement).filter(Boolean),
   };
 }

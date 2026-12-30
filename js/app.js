@@ -1,12 +1,14 @@
 import { LECONS, MODULES, MOTS, PAR_MOT, TOTAL, installerCarnet, leconsDuModule } from "./mots.js";
 import * as P from "./progression.js";
 import { IDEES, chercherIdee } from "./idees.js";
+import * as A from "./atelier.js";
 import { fichierAgenda, lienGoogleAgenda } from "./rappel.js";
 import { quizLecon, quizRevision, quizMixte, creerQuestion, nouvelEtat, validerSeance, exemple, corriger, decouper, melanger } from "./quiz.js";
 
 // Premier nom de l'application. À ne pas changer : la progression enregistrée serait perdue.
 const CLE = "cinq-mots";
 const CLE_SEANCE = "cinq-mots-seance";
+const CLE_ATELIER = "cinq-mots-atelier";
 const vue = document.getElementById("vue");
 const jour = () => P.numeroJour();
 
@@ -67,8 +69,12 @@ const icone = (nom) => `<svg class="icone" viewBox="0 0 24 24" aria-hidden="true
 
 const barreEtat = document.querySelector('meta[name="theme-color"]');
 
+let quitter = null; // ce qu'un écran doit arrêter avant de disparaître : micro, chronomètre
+
 // `genre` choisit la mise en page ; `onglet` affiche la navigation du bas.
 function afficher(html, { genre = "", onglet = null } = {}) {
+  quitter?.();
+  quitter = null;
   vue.className = genre;
   vue.innerHTML = typo(html + (onglet ? navigation(onglet) : ""));
   window.scrollTo(0, 0);
@@ -167,7 +173,7 @@ function accueil() {
       titre: "Tout est découvert",
       texte: `Les ${TOTAL} mots du programme sont dans ta mémoire. Prochaine révision ${dansJours(prochaine - j)}. Continue avec les mots que tu croises.`,
       corps: colonne(motsDe(progression.lecons.at(-1)), "#/mots"),
-      actions: '<a class="bouton second" href="#/ajouter">Ajouter un mot</a><a class="lien" href="#/entrainement">S\'entraîner librement</a>',
+      actions: '<a class="bouton second" href="#/ajouter">Ajouter un mot</a><a class="lien" href="#/developper">Développer une idée, 10 minutes</a>',
     };
   } else if (progression.derniereLecon === j && enCours?.lecon === undefined) {
     const derniere = progression.lecons.at(-1);
@@ -176,7 +182,7 @@ function accueil() {
       texte: `Prochaine révision ${dansJours(prochaine - j)}.`,
       corps: colonne(motsDe(derniere), `#/relire/${derniere}`),
       actions: `<a class="bouton second" href="${lien}">Leçon suivante : ${lecon.titre}</a>
-        <a class="lien" href="#/entrainement">S'entraîner librement</a>`,
+        <a class="lien" href="#/developper">${lireBrouillon() ? "Reprendre mon idée" : "Développer une idée"}, 10 minutes</a>`,
     };
   } else {
     bloc = {
@@ -238,6 +244,7 @@ function sommaire() {
   afficher(`
     <header class="titre"><h1 tabindex="-1">Leçons</h1>
       <p>${n ? `${pluriel(n, "leçon terminée", "leçons terminées")} sur ${LECONS.length}` : `${MODULES.length} modules, ${LECONS.length} leçons, ${TOTAL} mots. Commence par le thème qui te plaît.`}</p></header>
+    <a class="atelier-lien" href="#/developper"><span class="intitule"><b>Développer une idée</b><small>${lireBrouillon() ? "En cours, à reprendre" : "Garder le fil et trouver ses mots, 10 minutes"}</small></span>${icone("suite")}</a>
     <div class="modules">${MODULES.map((m, i) => {
       const l = leconsDuModule(i);
       return `<details ${i === ouvert ? "open" : ""}>
@@ -455,6 +462,247 @@ function phraseDuMot(i) {
   const m = MOTS[i];
   if (!m || !progression.mots[m.mot]) return aller("#/mots");
   ecrirePhrase([m.mot], "#/mots", (mot) => { aOuvrir = mot; aller("#/mots"); });
+}
+
+// ---------- Développer une idée ----------
+
+// Quatre phrases qui s'enchaînent, une minute à voix haute, puis trois relances.
+// Le brouillon est gardé à chaque frappe : on peut quitter et reprendre.
+const lireBrouillon = () => lire(CLE_ATELIER, A.validerBrouillon);
+function garderBrouillon(b) {
+  try { localStorage.setItem(CLE_ATELIER, JSON.stringify(b)); } catch { /* confort seulement */ }
+}
+
+async function copierRetour(d, note) {
+  try {
+    await navigator.clipboard.writeText(A.demandeDeRetour(d));
+    note.textContent = typo("Copié. Colle le message dans Claude : il te fera un retour, puis jouera ton interlocuteur.");
+  } catch { note.textContent = "La copie n'a pas fonctionné. Sélectionne ton texte à la main."; }
+}
+
+function developper() {
+  const b = lireBrouillon();
+  if (!b) choisirIdee();
+  else if (b.etape < 4) ecrireEtape(b);
+  else if (b.etape === 4) oral(b);
+  else relancer(b);
+}
+
+function choisirIdee(brouillon = null) {
+  const faits = progression.developpements;
+  let sujet = brouillon?.sujet ?? A.choisirSujet(faits.map((d) => d.sujet));
+  afficher(`
+    <header class="barre"><a class="rond" href="#/lecons" aria-label="Retour aux leçons">${icone("retour")}</a></header>
+    <header class="titre"><h1 tabindex="-1">Développer une idée</h1>
+      <p>Quatre phrases qui s'enchaînent, une minute à voix haute, puis trois relances. Environ 10 minutes.</p></header>
+    <form class="champs">
+      <label>Le sujet, à remplacer par le tien si tu veux<textarea id="sujet" rows="3" maxlength="160" enterkeyhint="done"></textarea></label>
+      <button class="bouton" id="commencer">Commencer</button>
+      <button type="button" class="lien" id="autre">Proposer un autre sujet</button>
+    </form>
+    ${faits.length ? `<section class="mesure faits"><h2>Mes développements</h2>${faits.map((d, i) => `
+      <details><summary><b>${echapper(d.sujet)}</b><small>${enDate(d.jour).replace(/ \d{4}$/, "")}</small></summary>
+        <p class="def">${echapper(A.enTexte(d.textes))}</p>
+        <div class="gestes"><button class="lien" data-copier="${i}">Copier pour un retour</button><button class="lien" data-supprimer="${i}">Supprimer</button></div>
+        <p class="calme" role="status"></p></details>`).reverse().join("")}</section>` : ""}`, { genre: "page" });
+  const champ = document.getElementById("sujet");
+  const bouton = document.getElementById("commencer");
+  champ.value = typo(sujet);
+  champ.addEventListener("input", () => { bouton.disabled = !champ.value.trim(); });
+  champ.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); if (!bouton.disabled) bouton.click(); } });
+  document.getElementById("autre").addEventListener("click", () => {
+    sujet = A.choisirSujet(faits.map((d) => d.sujet), sujet);
+    champ.value = typo(sujet);
+    bouton.disabled = false;
+  });
+  vue.querySelector("form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    // Le sujet proposé est gardé sous sa forme d'origine, pour ne pas être proposé deux fois.
+    const choisi = champ.value === typo(sujet) ? sujet : A.auPropre(champ.value, 160);
+    ecrireEtape({ sujet: choisi, textes: brouillon?.textes ?? A.ETAPES.map(() => ""), etape: 0 });
+  });
+  vue.querySelectorAll("[data-copier]").forEach((x) => x.addEventListener("click", () => copierRetour(faits[x.dataset.copier], x.closest("details").querySelector("[role=status]"))));
+  vue.querySelectorAll("[data-supprimer]").forEach((x) => x.addEventListener("click", () => {
+    if (!confirm("Supprimer ce développement ?")) return;
+    enregistrer(P.retirerDeveloppement(progression, +x.dataset.supprimer));
+    choisirIdee(brouillon);
+  }));
+}
+
+const barreAtelier = (n) => `
+  <header class="barre">
+    <a class="rond" href="#/" aria-label="Quitter, ton texte est gardé">${icone("fermer")}</a>
+    <div class="segments" role="img" aria-label="Étape ${n + 1} sur 6">${Array.from({ length: 6 }, (_, k) => `<i class="${k <= n ? "plein" : ""}"></i>`).join("")}</div>
+  </header>`;
+
+function ecrireEtape(b) {
+  garderBrouillon(b);
+  const i = b.etape;
+  const e = A.ETAPES[i];
+  afficher(`
+    ${barreAtelier(i)}
+    <section class="question">
+      <p class="calme">${echapper(b.sujet)}</p>
+      ${i ? `<ol class="fil" aria-label="Ce que tu as déjà dit">${b.textes.slice(0, i).map((t) => `<li>${echapper(t)}</li>`).join("")}</ol>` : ""}
+      <p class="nature etape"><i>${e.nom}</i></p>
+      <h1 class="consigne" tabindex="-1">${e.consigne}</h1>
+      <p class="calme">${e.aide}</p>
+      <div class="champs"><textarea id="texte" rows="3" maxlength="400" aria-label="Ta phrase" enterkeyhint="done"></textarea></div>
+      <div class="reserve formules" role="group" aria-label="Débuts de phrase à insérer">${e.formules.map((f) => `<button data-formule="${echapper(f)}">${f}</button>`).join("")}</div>
+      <details class="manque"><summary>Il me manque un mot${icone("plus")}</summary>
+        <label class="recherche">${icone("loupe")}<input type="search" id="banal" placeholder="dire, problème, important…" aria-label="Mot ordinaire à remplacer" autocomplete="off" autocapitalize="off" enterkeyhint="search"></label>
+        <div class="reserve" id="mots-trouves" role="group" aria-label="Mots à insérer"></div>
+        <p class="calme" id="sens-trouve" role="status"></p></details>
+      <details class="manque"><summary>Voir un exemple${icone("plus")}</summary><p class="exemple">${e.exemple}</p></details>
+    </section>
+    <div class="actions cote">
+      <button class="rond second" id="avant" aria-label="${i ? "Étape précédente" : "Changer de sujet"}">${icone("retour")}</button>
+      <button class="bouton" id="apres">${i < 3 ? "Continuer" : "Passer à l'oral"}</button>
+    </div>`, { genre: "quiz texte atelier" });
+  const champ = document.getElementById("texte");
+  const apres = document.getElementById("apres");
+  const noter = () => {
+    b.textes[i] = champ.value;
+    apres.disabled = !champ.value.trim();
+    garderBrouillon(b);
+  };
+  champ.value = b.textes[i];
+  noter();
+  champ.addEventListener("input", noter);
+  champ.addEventListener("keydown", (ev) => { if (ev.key === "Enter" && !ev.isComposing) { ev.preventDefault(); champ.blur(); } });
+  const placer = (ajout) => {
+    const r = A.inserer(champ.value, champ.selectionStart, champ.selectionEnd, ajout);
+    if (r.texte.length > champ.maxLength) return;
+    champ.value = r.texte;
+    champ.focus();
+    champ.setSelectionRange(r.position, r.position);
+    noter();
+  };
+  vue.querySelectorAll("[data-formule]").forEach((x) => x.addEventListener("click", () => placer(x.dataset.formule)));
+  const sens = document.getElementById("sens-trouve");
+  document.getElementById("banal").addEventListener("input", (ev) => {
+    const t = ev.target.value.trim();
+    const mots = chercherIdee(t, 8);
+    const zone = document.getElementById("mots-trouves");
+    zone.innerHTML = typo(mots.map((m, k) => `<button data-k="${k}">${m.mot}</button>`).join(""));
+    sens.textContent = t.length > 2 && !mots.length ? "Rien pour ce mot. Essaie un synonyme plus simple." : "";
+    zone.querySelectorAll("button").forEach((x) => x.addEventListener("click", () => {
+      const m = mots[x.dataset.k];
+      placer(m.mot);
+      sens.textContent = typo(`${m.mot} : ${m.def}`);
+    }));
+  });
+  document.getElementById("avant").addEventListener("click", () => (i ? ecrireEtape({ ...b, etape: i - 1 }) : choisirIdee(b)));
+  apres.addEventListener("click", () => {
+    b.textes[i] = A.auPropre(champ.value);
+    if (i < 3) ecrireEtape({ ...b, etape: i + 1 });
+    else oral({ ...b, etape: 4 });
+  });
+}
+
+// À l'oral, seuls les premiers mots de chaque phrase restent visibles : de quoi retrouver le fil sans lire.
+function oral(b) {
+  garderBrouillon(b);
+  const DUREE_MAX = 180;
+  const minutes = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+  const plan = `<ol class="plan">${A.ETAPES.map((e, i) => `<li><small>${e.nom}</small><b>${echapper(A.amorce(b.textes[i]))}</b></li>`).join("")}</ol>`;
+  const ecran = (titre, texte, actions) => afficher(`${barreAtelier(4)}
+    <section class="question"><h1 class="consigne" tabindex="-1">${titre}</h1><p class="calme">${texte}</p>
+      <p class="chrono" id="chrono" role="timer" hidden>0:00</p>${plan}</section>
+    <div class="actions">${actions}</div>`, { genre: "quiz texte atelier" });
+
+  const pret = () => {
+    ecran("Dis-le à voix haute", "Vise une minute, sans lire. Ces débuts de phrase suffisent à retrouver ton fil.", `
+      <p class="calme" id="note" role="status">L'enregistrement reste sur ce téléphone et s'efface quand tu quittes cet écran.</p>
+      <button class="bouton" id="micro">Parler et m'enregistrer</button>
+      <button class="lien" id="sans">Parler sans m'enregistrer</button>
+      <button class="lien" id="avant">Revenir à mes phrases</button>`);
+    vue.querySelector("#micro").addEventListener("click", () => parler(true));
+    vue.querySelector("#sans").addEventListener("click", () => parler(false));
+    vue.querySelector("#avant").addEventListener("click", () => ecrireEtape({ ...b, etape: 3 }));
+  };
+
+  const parler = async (avecMicro) => {
+    const zone = vue.querySelector(".actions");
+    const chrono = document.getElementById("chrono");
+    zone.querySelectorAll("button").forEach((x) => { x.disabled = true; });
+    let flux = null, magneto = null, veille = null, fini = false;
+    const morceaux = [];
+    const couper = () => flux?.getTracks().forEach((t) => t.stop());
+    if (avecMicro) {
+      try {
+        flux = await navigator.mediaDevices.getUserMedia({ audio: true });
+        magneto = new MediaRecorder(flux);
+        magneto.addEventListener("dataavailable", (e) => morceaux.push(e.data));
+      } catch { couper(); magneto = null; }
+    }
+    if (!zone.isConnected) return couper(); // écran quitté pendant la demande d'accès au micro
+    navigator.wakeLock?.request("screen").then((v) => { if (fini) v.release(); else veille = v; }).catch(() => {});
+    const debut = Date.now();
+    const secondes = () => Math.min(DUREE_MAX, Math.round((Date.now() - debut) / 1000));
+    const arreter = () => { fini = true; clearInterval(horloge); veille?.release(); if (magneto?.state === "recording") magneto.stop(); couper(); };
+    const horloge = setInterval(() => {
+      chrono.textContent = minutes(secondes());
+      if (secondes() >= DUREE_MAX) terminer();
+    }, 250);
+    const terminer = () => {
+      if (fini) return;
+      const duree = secondes();
+      if (!magneto) { arreter(); return bilanOral(duree, null); }
+      magneto.addEventListener("stop", () => { if (zone.isConnected) bilanOral(duree, new Blob(morceaux, { type: magneto.mimeType })); });
+      arreter();
+    };
+    quitter = arreter;
+    magneto?.start();
+    chrono.hidden = false;
+    vue.querySelector("h1").textContent = magneto ? "Enregistrement en cours" : "À toi de parler";
+    zone.innerHTML = typo(`${avecMicro && !magneto ? '<p class="calme">Le micro n\'est pas disponible : on continue sans enregistrer.</p>' : ""}<button class="bouton" id="fini">J'ai fini</button>`);
+    zone.querySelector("#fini").addEventListener("click", terminer);
+  };
+
+  const bilanOral = (duree, son) => {
+    const url = son && URL.createObjectURL(son);
+    ecran(duree >= 45 ? "Tu as tenu la durée" : "Un bon début",
+      `${pluriel(duree, "seconde")}. ${duree >= 45 ? (son ? "Réécoute-toi : as-tu suivi les quatre étapes dans l'ordre ?" : "As-tu suivi les quatre étapes dans l'ordre ?") : "Pour tenir plus longtemps, ajoute des détails à ton exemple : où, quand, avec qui."}`, `
+      ${url ? `<audio controls src="${url}"></audio>` : ""}
+      <button class="bouton" id="apres">Passer aux relances</button>
+      <button class="lien" id="encore">Recommencer</button>`);
+    quitter = () => url && URL.revokeObjectURL(url);
+    vue.querySelector("#apres").addEventListener("click", () => relancer({ ...b, etape: 5 }));
+    vue.querySelector("#encore").addEventListener("click", pret);
+  };
+  pret();
+}
+
+// Dans une vraie conversation, on est interrompu : trois relances, et de quoi revenir à son idée.
+function relancer(b) {
+  garderBrouillon(b);
+  const relances = A.tirerRelances();
+  const poser = (i) => {
+    const r = relances[i];
+    afficher(`${barreAtelier(5)}
+      <section class="question">
+        <p class="nature"><i>Relance ${i + 1} sur ${relances.length}</i></p>
+        <h1 class="consigne" tabindex="-1">« ${r.question} »</h1>
+        <p class="calme">Réponds à voix haute, en deux ou trois phrases, puis reviens à ton idée.</p>
+        <dl><div><dt>Ton idée</dt><dd class="exemple">${echapper(b.textes[0])}</dd></div>
+          <div><dt>Pour partir</dt><dd class="exemple">${r.formules.join("<br>")}</dd></div></dl>
+      </section>
+      <div class="actions"><button class="bouton" id="apres">J'ai répondu</button></div>`, { genre: "quiz texte atelier" });
+    vue.querySelector("#apres").addEventListener("click", () => (i < relances.length - 1 ? poser(i + 1) : conclure()));
+  };
+  const conclure = () => {
+    enregistrer(P.noterDeveloppement(progression, b, jour()));
+    localStorage.removeItem(CLE_ATELIER);
+    afficher(`
+      <section class="hero"><h1 tabindex="-1">Idée développée</h1>
+        <p>Relis l'ensemble : chaque phrase doit appeler la suivante. Tu la retrouveras dans « Développer une idée ».</p>
+        <p class="def">${echapper(A.enTexte(b.textes))}</p></section>
+      <div class="actions"><p class="calme" id="note" role="status">Motly ne juge pas ton raisonnement. Pour un avis, copie ton texte et colle-le dans Claude.</p>
+        <button class="bouton second" id="copier">Copier pour un retour</button><a class="lien" href="#/">Terminer</a></div>`, { genre: "accueil fin atelier" });
+    vue.querySelector("#copier").addEventListener("click", () => copierRetour(b, document.getElementById("note")));
+  };
+  poser(0);
 }
 
 // ---------- Révision, bilan de module, entraînement ----------
@@ -848,7 +1096,7 @@ function reglages() {
 // ---------- Navigation ----------
 // Chaque écran a son adresse, pour que le bouton retour d'Android ramène à l'accueil.
 
-const ROUTES = { "": accueil, lecon, relire, revision, lecons: sommaire, mots: mesMots, phrase: phraseDuMot, chercher, ajouter, suivi, bilan: bilanDeModule, entrainement, reglages };
+const ROUTES = { "": accueil, lecon, relire, revision, lecons: sommaire, mots: mesMots, phrase: phraseDuMot, chercher, ajouter, developper, suivi, bilan: bilanDeModule, entrainement, reglages };
 const adresse = () => {
   const [, nom = "", numero] = location.hash.split("/");
   return { ecran: Object.hasOwn(ROUTES, nom) ? nom : "", numero: Number.parseInt(numero, 10) };
