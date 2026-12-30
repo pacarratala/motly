@@ -5,6 +5,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { LECONS, MODULES, MOTS, PAR_MOT, installerCarnet } from "../js/mots.js";
 import { IDEES, chercherIdee } from "../js/idees.js";
 import * as A from "../js/atelier.js";
+import * as R from "../js/relier.js";
 import { premierRappel, lienGoogleAgenda, fichierAgenda } from "../js/rappel.js";
 import * as P from "../js/progression.js";
 import { creerQuestion, corriger, decouper, quizLecon, quizRevision, categorie, sontProches, nouvelEtat, validerSeance } from "../js/quiz.js";
@@ -299,4 +300,46 @@ test("développer : brouillon repris, développement gardé, relu et supprimé",
   assert.deepEqual(P.retirerDeveloppement(p, 0).developpements, []);
   assert.deepEqual(P.validerSauvegarde({ ...p, developpements: [3, { sujet: "x" }] }, PAR_MOT, 60).developpements, []);
   assert.deepEqual(P.noterDeveloppement(p, { sujet: "S", textes: ["", "", "", ""] }, 1001), p);
+});
+
+test("relier : deux phrases par enchaînement, réponses distinctes et sans indice grammatical", () => {
+  for (const c of Object.keys(R.LIENS)) assert.equal(R.PHRASES.filter((p) => p.cle === c).length, 2, c);
+  for (const { cle, texte, faux } of R.PHRASES) {
+    assert.ok(R.LIENS[cle], cle);
+    assert.equal(crochets(texte).length, 1, texte);
+    const choix = [cle, ...faux];
+    assert.equal(new Set(choix).size, 4, texte);
+    const suite = texte.split("]")[1];
+    // « bien que, » ou « puisque il » trahiraient la mauvaise réponse.
+    if (/^,/.test(suite)) assert.ok(choix.every((c) => !/que$/.test(c)), texte);
+    if (/^ [aeiouyhéèêàâîôœ]/i.test(suite)) assert.ok(choix.every((c) => !/(que| de)$/.test(c)), texte);
+  }
+  for (const [titre, phrases] of Object.entries(R.RAISONNEMENTS)) assert.equal(new Set(phrases).size, 4, titre);
+});
+
+test("relier : série de sept, les ratés d'abord, raisonnements toujours mélangés", () => {
+  for (let i = 0; i < 200; i++) {
+    const s = R.tirerSerie({});
+    assert.deepEqual(s.map((q) => q.type), ["lien", "lien", "lien", "ordre", "lien", "lien", "ordre"]);
+    assert.equal(new Set(s.map((q) => q.cle)).size, 7);
+    for (const q of s) {
+      if (q.type === "lien") assert.ok(q.choix.includes(q.cle) && q.choix.length === 4);
+      else { assert.notDeepEqual(q.ordre, [0, 1, 2, 3]); assert.deepEqual([...q.ordre].sort(), [0, 1, 2, 3]); }
+    }
+    assert.ok(R.refaire(s[3]).reprise);
+  }
+  const vus = Object.fromEntries(Object.keys(R.LIENS).map((c) => [c, { niveau: 2, jour: 1000 }]));
+  vus["or"] = { niveau: 0, jour: 1000 };
+  vus["certes"] = { niveau: 2, jour: 900 };
+  assert.deepEqual(R.tirerSerie(vus).slice(0, 2).map((q) => q.cle), ["or", "certes"]);
+  assert.equal(R.maitrises(vus), 23);
+});
+
+test("relier : suivi enregistré, remis à zéro après une erreur, relu depuis une sauvegarde", () => {
+  let p = P.noterLien(P.noterLien(P.progressionVide(), "or", true, 1000), "or", true, 1001);
+  assert.deepEqual([p.liens, p.jours], [{ or: { niveau: 2, jour: 1001 } }, [1000, 1001]]);
+  assert.deepEqual(P.validerSauvegarde(JSON.parse(JSON.stringify(p)), PAR_MOT, 60), p);
+  p = P.noterLien(p, "or", false, 1002);
+  assert.deepEqual(p.liens.or, { niveau: 0, jour: 1002 });
+  assert.deepEqual(P.validerSauvegarde({ ...p, liens: { inconnu: { niveau: 1, jour: 1 }, or: { niveau: "x", jour: 1 } } }, PAR_MOT, 60).liens, {});
 });

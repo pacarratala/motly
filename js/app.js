@@ -2,6 +2,7 @@ import { LECONS, MODULES, MOTS, PAR_MOT, TOTAL, installerCarnet, leconsDuModule 
 import * as P from "./progression.js";
 import { IDEES, chercherIdee } from "./idees.js";
 import * as A from "./atelier.js";
+import * as R from "./relier.js";
 import { fichierAgenda, lienGoogleAgenda } from "./rappel.js";
 import { quizLecon, quizRevision, quizMixte, creerQuestion, nouvelEtat, validerSeance, exemple, corriger, decouper, melanger } from "./quiz.js";
 
@@ -62,6 +63,7 @@ const TRACES = {
   juste: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
   suivi: '<path d="M5 20v-6M12 20V9M19 20V4"/>',
   son: '<path d="M5 9.5v5h3.5L13 18V6L8.5 9.5zM16.5 9a4 4 0 0 1 0 6"/>',
+  exercer: '<path d="M4 20l1-4.5L16 4.5l3.5 3.5L8.5 19zM13.5 7l3.5 3.5"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   loupe: '<circle cx="11" cy="11" r="6"/><path d="M15.5 15.5L20 20"/>',
 };
@@ -89,7 +91,7 @@ function accorderBarreEtat() {
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", accorderBarreEtat);
 
 const navigation = (actif) => `
-  <nav aria-label="Navigation principale">${[["#/", "jour", "Aujourd'hui"], ["#/lecons", "lecons", "Leçons"], ["#/mots", "mots", "Dictionnaire"], ["#/suivi", "suivi", "Suivi"]]
+  <nav aria-label="Navigation principale">${[["#/", "jour", "Aujourd'hui"], ["#/lecons", "lecons", "Leçons"], ["#/exercer", "exercer", "S'exercer"], ["#/mots", "mots", "Dictionnaire"], ["#/suivi", "suivi", "Suivi"]]
     .map(([h, i, t]) => `<a href="${h}" ${h === actif ? 'aria-current="page"' : ""}>${icone(i)}<span>${t}</span></a>`).join("")}</nav>`;
 
 // Une colonne de dictionnaire : un mot par ligne, séparés par un filet.
@@ -244,7 +246,6 @@ function sommaire() {
   afficher(`
     <header class="titre"><h1 tabindex="-1">Leçons</h1>
       <p>${n ? `${pluriel(n, "leçon terminée", "leçons terminées")} sur ${LECONS.length}` : `${MODULES.length} modules, ${LECONS.length} leçons, ${TOTAL} mots. Commence par le thème qui te plaît.`}</p></header>
-    <a class="atelier-lien" href="#/developper"><span class="intitule"><b>Développer une idée</b><small>${lireBrouillon() ? "En cours, à reprendre" : "Garder le fil et trouver ses mots, 10 minutes"}</small></span>${icone("suite")}</a>
     <div class="modules">${MODULES.map((m, i) => {
       const l = leconsDuModule(i);
       return `<details ${i === ouvert ? "open" : ""}>
@@ -464,6 +465,110 @@ function phraseDuMot(i) {
   ecrirePhrase([m.mot], "#/mots", (mot) => { aOuvrir = mot; aller("#/mots"); });
 }
 
+// ---------- S'exercer ----------
+
+// Tout ce qui se pratique librement, en plus des leçons et des révisions prévues.
+function exercer() {
+  const vus = Object.keys(progression.mots).length;
+  const acquis = R.maitrises(progression.liens);
+  const lignes = [
+    ["#/relier", "Relier", acquis ? `${acquis} enchaînement${acquis > 1 ? "s" : ""} sur ${Object.keys(R.LIENS).length} maîtrisé${acquis > 1 ? "s" : ""}` : "Choisir le bon enchaînement entre deux idées", "3 min"],
+    ["#/developper", "Développer une idée", lireBrouillon() ? "En cours, à reprendre" : "Quatre phrases, une minute à l'oral, trois relances", "10 min"],
+    vus && ["#/entrainement", "Revoir mes mots", "Les moins bien ancrés, sans changer tes révisions", "4 min"],
+    ["#/chercher", "Trouver le mot juste", "Remplacer un mot ordinaire par un mot précis", ""],
+  ].filter(Boolean);
+  afficher(`
+    <header class="titre"><h1 tabindex="-1">S'exercer</h1>
+      <p>Pour garder le fil et trouver tes mots, quand tu en as envie.</p></header>
+    <div class="exercices">${lignes.map(([h, titre, texte, duree]) => `<a href="${h}"><span class="intitule"><b>${titre}</b><small>${texte}</small></span>${duree ? `<i>${duree}</i>` : icone("loupe")}</a>`).join("")}</div>`, { genre: "page", onglet: "#/exercer" });
+}
+
+// ---------- Relier ----------
+
+function relier() {
+  const file = R.tirerSerie(progression.liens);
+  const cles = file.filter((q) => q.type === "lien").map((q) => q.cle);
+  const total = file.length;
+  const rates = new Set();
+  let reussies = 0;
+
+  const poser = () => {
+    const q = file.shift();
+    if (!q) return finir();
+    const lien = q.type === "lien";
+    afficher(`
+      <header class="barre">
+        <a class="rond" href="#/${provenance}" aria-label="Quitter, la progression est gardée">${icone("fermer")}</a>
+        <progress max="${total}" value="${reussies}" aria-label="Avancement"></progress>
+      </header>
+      <section class="question">
+        <h1 tabindex="-1">${lien ? "Quel enchaînement convient ?" : "Touche les phrases dans l'ordre"}${q.reprise ? " <small>Deuxième chance</small>" : ""}</h1>
+        ${lien ? `<p class="enonce">${phraseTrou(q.texte)}</p>` : ""}
+        <div class="choix">${lien
+          ? q.choix.map((c, i) => `<button class="option terme" data-i="${i}"><span>${c}</span></button>`).join("")
+          : `${q.ordre.map((k) => `<button class="option ordre" data-k="${k}" aria-pressed="false"><span class="rang" aria-hidden="true"></span><span>${q.phrases[k]}</span></button>`).join("")}
+            <button class="bouton" id="verifier" disabled>Vérifier</button>`}</div>
+      </section>
+      <div id="verdict" role="status"></div>`, { genre: "quiz" });
+    const boutons = [...vue.querySelectorAll(".option")];
+
+    const conclure = (juste, texte) => {
+      if (!q.reprise) {
+        if (!juste) rates.add(q.cle);
+        enregistrer(P.noterLien(progression, q.cle, juste, jour()));
+      }
+      if (juste) reussies++;
+      else file.push(R.refaire(q));
+      vue.querySelector("progress").value = reussies;
+      verdict(juste, juste ? "Exact" : "Pas tout à fait", texte, poser);
+    };
+
+    if (lien) {
+      boutons.forEach((b) => b.addEventListener("click", () => {
+        const juste = marquer(boutons, b, (x) => q.choix[x.dataset.i] === q.cle);
+        vue.querySelector(".enonce").innerHTML = typo(phrase(q.texte));
+        conclure(juste, `${R.LIENS[q.cle][0]}. ${R.LIENS[q.cle][1]}`);
+      }));
+      return;
+    }
+
+    let choisis = [];
+    const verifier = document.getElementById("verifier");
+    boutons.forEach((b) => b.addEventListener("click", () => {
+      const k = +b.dataset.k;
+      choisis = choisis.includes(k) ? choisis.filter((x) => x !== k) : [...choisis, k];
+      for (const x of boutons) {
+        const rang = choisis.indexOf(+x.dataset.k) + 1;
+        x.querySelector(".rang").textContent = rang || "";
+        x.setAttribute("aria-pressed", rang > 0);
+        if (rang) x.setAttribute("aria-label", `${rang}. ${x.lastElementChild.textContent}`);
+        else x.removeAttribute("aria-label");
+      }
+      verifier.disabled = choisis.length < q.phrases.length;
+    }));
+    verifier.addEventListener("click", () => {
+      const juste = choisis.every((k, i) => k === i);
+      vue.querySelector(".choix").outerHTML = typo(`<ol class="plan">${q.phrases.map((t, i) => `<li><small>${A.ETAPES[i].nom}</small><b>${t}</b></li>`).join("")}</ol>`);
+      vue.querySelector("h1").textContent = q.cle.replace(/'/g, "’");
+      window.scrollTo(0, 0);
+      conclure(juste, juste ? "Chaque phrase appelle la suivante : le fil tient." : "Voici l'ordre attendu. Chaque étape répond à la question que pose la précédente.");
+    });
+  };
+
+  const finir = () => {
+    const liens = cles.map((c) => ({ mot: c })).sort((a, b) => rates.has(b.mot) - rates.has(a.mot));
+    afficher(`
+      <section class="hero">
+        <h1 tabindex="-1">${rates.size ? "Série terminée" : "Sans faute"}</h1>
+        <p>${total - rates.size} sur ${total} du premier coup. ${rates.size ? "Ce que tu as manqué reviendra en premier." : "Essaie d'en placer un dans ta prochaine conversation."}</p>
+        ${colonne(liens, null, (m) => (rates.has(m.mot) ? '<i class="rouge">à retravailler</i>' : `<i>${R.LIENS[m.mot][0].toLowerCase()}</i>`))}
+      </section>
+      <div class="actions"><button class="bouton" id="encore">Une autre série</button><a class="lien" href="#/${provenance}">Terminer</a></div>`, { genre: "accueil fin" });
+    vue.querySelector("#encore").addEventListener("click", relier);
+  };
+  poser();
+}
+
 // ---------- Développer une idée ----------
 
 // Quatre phrases qui s'enchaînent, une minute à voix haute, puis trois relances.
@@ -492,7 +597,7 @@ function choisirIdee(brouillon = null) {
   const faits = progression.developpements;
   let sujet = brouillon?.sujet ?? A.choisirSujet(faits.map((d) => d.sujet));
   afficher(`
-    <header class="barre"><a class="rond" href="#/lecons" aria-label="Retour aux leçons">${icone("retour")}</a></header>
+    <header class="barre"><a class="rond" href="#/${provenance}" aria-label="Retour">${icone("retour")}</a></header>
     <header class="titre"><h1 tabindex="-1">Développer une idée</h1>
       <p>Quatre phrases qui s'enchaînent, une minute à voix haute, puis trois relances. Environ 10 minutes.</p></header>
     <form class="champs">
@@ -531,7 +636,7 @@ function choisirIdee(brouillon = null) {
 
 const barreAtelier = (n) => `
   <header class="barre">
-    <a class="rond" href="#/" aria-label="Quitter, ton texte est gardé">${icone("fermer")}</a>
+    <a class="rond" href="#/${provenance}" aria-label="Quitter, ton texte est gardé">${icone("fermer")}</a>
     <div class="segments" role="img" aria-label="Étape ${n + 1} sur 6">${Array.from({ length: 6 }, (_, k) => `<i class="${k <= n ? "plein" : ""}"></i>`).join("")}</div>
   </header>`;
 
@@ -699,7 +804,7 @@ function relancer(b) {
         <p>Relis l'ensemble : chaque phrase doit appeler la suivante. Tu la retrouveras dans « Développer une idée ».</p>
         <p class="def">${echapper(A.enTexte(b.textes))}</p></section>
       <div class="actions"><p class="calme" id="note" role="status">Motly ne juge pas ton raisonnement. Pour un avis, copie ton texte et colle-le dans Claude.</p>
-        <button class="bouton second" id="copier">Copier pour un retour</button><a class="lien" href="#/">Terminer</a></div>`, { genre: "accueil fin atelier" });
+        <button class="bouton second" id="copier">Copier pour un retour</button><a class="lien" href="#/${provenance}">Terminer</a></div>`, { genre: "accueil fin atelier" });
     vue.querySelector("#copier").addEventListener("click", () => copierRetour(b, document.getElementById("note")));
   };
   poser(0);
@@ -756,6 +861,32 @@ const CONSIGNES = {
   ecrire: "Écris ce mot de mémoire",
 };
 
+// Seules la bonne réponse et l'éventuelle erreur restent : l'œil va droit à l'essentiel.
+function marquer(boutons, choisi, estBon) {
+  for (const x of boutons) {
+    x.disabled = true;
+    if (estBon(x)) { x.classList.add("juste"); x.insertAdjacentHTML("beforeend", icone("juste")); }
+    else if (x === choisi) { x.classList.add("faux"); x.insertAdjacentHTML("beforeend", icone("fermer")); }
+    else x.hidden = true;
+  }
+  return estBon(choisi);
+}
+
+function verdict(juste, titre, texte, surSuite) {
+  const zone = document.getElementById("verdict");
+  zone.className = juste ? "juste" : "faux";
+  zone.innerHTML = typo(`
+    <h2>${icone(juste ? "juste" : "fermer")}${titre}</h2>
+    <p class="exemple">${texte}</p>
+    <button class="bouton" id="suite">Continuer</button>`);
+  vue.style.setProperty("--verdict", `${zone.offsetHeight}px`);
+  const suite = document.getElementById("suite");
+  // Un double appui sur une réponse ne doit pas faire sauter l'explication.
+  const ouvert = performance.now();
+  suite.addEventListener("click", () => performance.now() - ouvert > 350 && surSuite());
+  suite.focus({ preventScroll: true });
+}
+
 // Pose les questions ; une question ratée revient en fin de série jusqu'à être réussie.
 // `surReponse` n'est appelé qu'au premier essai, le seul qui compte pour la note.
 function jouer(etat, vus, { surEtape = () => {}, surReponse = () => {}, surFin }) {
@@ -789,14 +920,7 @@ function jouer(etat, vus, { surEtape = () => {}, surReponse = () => {}, surFin }
 
     const boutons = [...vue.querySelectorAll(".option")];
     const choisir = (b) => {
-      const juste = q.choix[b.dataset.i] === q.mot;
-      // Seules la bonne réponse et l'éventuelle erreur restent : l'œil va droit à l'essentiel.
-      for (const x of boutons) {
-        x.disabled = true;
-        if (q.choix[x.dataset.i] === q.mot) { x.classList.add("juste"); x.insertAdjacentHTML("beforeend", icone("juste")); }
-        else if (x === b) { x.classList.add("faux"); x.insertAdjacentHTML("beforeend", icone("fermer")); }
-        else x.hidden = true;
-      }
+      const juste = marquer(boutons, b, (x) => q.choix[x.dataset.i] === q.mot);
       conclure(juste, juste ? "Exact" : "Pas tout à fait");
     };
     const conclure = (juste, titre) => {
@@ -812,18 +936,7 @@ function jouer(etat, vus, { surEtape = () => {}, surReponse = () => {}, surFin }
       if (q.type === "trou") vue.querySelector(".enonce").innerHTML = typo(phrase(ex));
 
       const rappel = q.type === "trou" ? m.def : phrase(progression.phrases[q.mot] ?? (m.ex || m.def));
-      const zone = document.getElementById("verdict");
-      zone.className = juste ? "juste" : "faux";
-      zone.innerHTML = typo(`
-        <h2>${icone(juste ? "juste" : "fermer")}${titre}</h2>
-        <p class="exemple">${rappel}</p>
-        <button class="bouton" id="suite">Continuer</button>`);
-      vue.style.setProperty("--verdict", `${zone.offsetHeight}px`);
-      const suite = document.getElementById("suite");
-      // Un double appui sur une réponse ne doit pas faire sauter l'explication.
-      const ouvert = performance.now();
-      suite.addEventListener("click", () => performance.now() - ouvert > 350 && poser());
-      suite.focus({ preventScroll: true });
+      verdict(juste, titre, rappel, poser);
     };
     boutons.forEach((b) => b.addEventListener("click", () => choisir(b)));
 
@@ -924,7 +1037,7 @@ function mesMots() {
 // On part d'un mot banal, « dire » ou « problème », pour trouver plus précis pendant qu'on écrit.
 function chercher() {
   afficher(`
-    <header class="barre"><a class="rond" href="#/" aria-label="Retour à l'accueil">${icone("retour")}</a></header>
+    <header class="barre"><a class="rond" href="#/${provenance}" aria-label="Retour">${icone("retour")}</a></header>
     <header class="titre"><h1 tabindex="-1">Trouver le mot juste</h1>
       <p>Tape un mot ordinaire, Motly te propose plus précis.</p></header>
     <label class="recherche">${icone("loupe")}<input type="search" id="idee" placeholder="dire, problème, important…" aria-label="Mot ordinaire à remplacer" autocomplete="off" autocapitalize="off" enterkeyhint="search"></label>
@@ -1096,14 +1209,17 @@ function reglages() {
 // ---------- Navigation ----------
 // Chaque écran a son adresse, pour que le bouton retour d'Android ramène à l'accueil.
 
-const ROUTES = { "": accueil, lecon, relire, revision, lecons: sommaire, mots: mesMots, phrase: phraseDuMot, chercher, ajouter, developper, suivi, bilan: bilanDeModule, entrainement, reglages };
+const ROUTES = { "": accueil, lecon, relire, revision, lecons: sommaire, mots: mesMots, phrase: phraseDuMot, chercher, ajouter, exercer, relier, developper, suivi, bilan: bilanDeModule, entrainement, reglages };
 const adresse = () => {
   const [, nom = "", numero] = location.hash.split("/");
   return { ecran: Object.hasOwn(ROUTES, nom) ? nom : "", numero: Number.parseInt(numero, 10) };
 };
 const aller = (h) => location.replace(h);
+// Le dernier onglet affiché : c'est là que ramènent les exercices et la recherche.
+let provenance = "";
 const router = () => {
   const { ecran, numero } = adresse();
+  if (["", "lecons", "exercer", "mots", "suivi"].includes(ecran)) provenance = ecran;
   ROUTES[ecran](numero);
 };
 

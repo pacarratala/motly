@@ -1,5 +1,6 @@
 // Progression et répétition espacée. Fonctions pures : aucune dépendance au navigateur.
 import { ETAPES, auPropre } from "./atelier.js";
+import { LIENS, RAISONNEMENTS } from "./relier.js";
 
 // Nombre de jours avant la prochaine révision, selon le palier atteint.
 export const INTERVALLES = [1, 3, 7, 16, 35, 90, 180];
@@ -18,8 +19,9 @@ export function numeroJour(date = new Date()) {
 // carnet   : mots ajoutés par l'utilisateur
 // phrases  : phrase écrite par l'utilisateur pour chaque mot, le mot reconnu entre crochets
 // developpements : idées développées dans l'atelier { jour, sujet, textes }, la plus récente à la fin
+// liens    : suivi de l'exercice « Relier » { niveau: réussites de suite, jour: dernier passage }
 export function progressionVide() {
-  return { version: 1, mots: {}, lecons: [], jours: [], derniereLecon: null, journal: {}, bilans: {}, carnet: [], phrases: {}, developpements: [] };
+  return { version: 1, mots: {}, lecons: [], jours: [], derniereLecon: null, journal: {}, bilans: {}, carnet: [], phrases: {}, developpements: [], liens: {} };
 }
 
 function noterActivite(p, jour, { r = 0, j = 0, l = 0 }) {
@@ -158,6 +160,13 @@ export function noterDeveloppement(p, { sujet, textes }, jour) {
 }
 export const retirerDeveloppement = (p, i) => ({ ...p, developpements: p.developpements.filter((_, k) => k !== i) });
 
+// ---------- Relier ----------
+
+export function noterLien(p, cle, juste, jour) {
+  const niveau = juste ? (p.liens[cle]?.niveau ?? 0) + 1 : 0;
+  return noterActivite({ ...p, liens: { ...p.liens, [cle]: { niveau, jour } } }, jour, {});
+}
+
 // ---------- Suivi ----------
 
 // Jours consécutifs d'activité. La série tient encore si la séance du jour n'est pas faite.
@@ -260,6 +269,10 @@ export function validerSauvegarde(brut, motsConnus, totalLecons) {
     const t = mots[mot] && typeof texte === "string" && nettoyer(sansCrochets(texte), 240);
     if (t) phrases[mot] = reperer(t, mot);
   }
+  const liens = {};
+  for (const [cle, s] of Object.entries(brut.liens ?? {})) {
+    if ((Object.hasOwn(LIENS, cle) || Object.hasOwn(RAISONNEMENTS, cle)) && s && entier(s.niveau) && entier(s.jour)) liens[cle] = { niveau: s.niveau, jour: s.jour };
+  }
   return {
     version: 1,
     mots,
@@ -271,5 +284,6 @@ export function validerSauvegarde(brut, motsConnus, totalLecons) {
     carnet: carnet.filter((c) => mots[c.mot]),
     phrases,
     developpements: (Array.isArray(brut.developpements) ? brut.developpements : []).map(unDeveloppement).filter(Boolean),
+    liens,
   };
 }

@@ -1,6 +1,6 @@
 // Fonctionnement hors ligne : tous les fichiers sont copiés à l'installation.
 // VERSION est calculée par `node outils/version.mjs`, à relancer après chaque modification.
-const VERSION = "c10849d8c7";
+const VERSION = "e59982da3f";
 const CACHE = `cinq-mots-${VERSION}`;
 const FICHIERS = [
   "./",
@@ -24,6 +24,7 @@ const FICHIERS = [
   "js/progression.js",
   "js/quiz.js",
   "js/rappel.js",
+  "js/relier.js",
   "manifest.webmanifest",
   "icones/icone-192.png",
   "icones/icone-512.png",
