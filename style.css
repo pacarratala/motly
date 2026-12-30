@@ -237,3 +237,6 @@ summary small { color: var(--gris); font-size: 0.9375rem; white-space: nowrap; }
 @keyframes gauche { from { transform: translateX(-1.25rem); opacity: 0; } }
 @keyframes onglet { from { transform: translateX(100%); } }
 @keyframes monter { from { transform: translateY(100%); } }
+
+/* Le titre reçoit le focus pour les lecteurs d’écran, sans cadre visible. */
+h1:focus-visible { outline: 0; }
