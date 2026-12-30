@@ -1,0 +1,771 @@
+import { LECONS, MODULES, MOTS, PAR_MOT, TOTAL, installerCarnet, leconsDuModule } from "./mots.js";
+import * as P from "./progression.js";
+import { quizLecon, quizRevision, quizMixte, creerQuestion, nouvelEtat, validerSeance, exemple, corriger, decouper, melanger } from "./quiz.js";
+
+// Premier nom de l'application. À ne pas changer : la progression enregistrée serait perdue.
+const CLE = "cinq-mots";
+const CLE_SEANCE = "cinq-mots-seance";
+const vue = document.getElementById("vue");
+const jour = () => P.numeroJour();
+
+// ---------- Stockage ----------
+
+function lire(cle, valider) {
+  try { return valider(JSON.parse(localStorage.getItem(cle))); } catch { return null; }
+}
+
+let progression = lire(CLE, (b) => P.validerSauvegarde(b, PAR_MOT, LECONS.length)) ?? P.progressionVide();
+installerCarnet(progression.carnet);
+
+function enregistrer(p) {
+  progression = p;
+  try {
+    localStorage.setItem(CLE, JSON.stringify(p));
+  } catch {
+    alert("La progression n'a pas pu être enregistrée : le stockage du téléphone est plein ou bloqué.");
+  }
+}
+
+// Séance interrompue : on peut quitter à tout moment et reprendre au même endroit.
+function seanceEnCours() {
+  const s = lire(CLE_SEANCE, validerSeance);
+  return s && !progression.lecons.includes(s.lecon) ? s : null;
+}
+function garderSeance(s) {
+  try { localStorage.setItem(CLE_SEANCE, JSON.stringify(s)); } catch { /* confort seulement */ }
+}
+const oublierSeance = () => localStorage.removeItem(CLE_SEANCE);
+
+// ---------- Aides d'affichage ----------
+
+const echapper = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+const pluriel = (n, un, plusieurs = un + "s") => `${n} ${n > 1 ? plusieurs : un}`;
+const phrase = (ex) => echapper(ex).replace(/\[(.+?)\]/, "<mark>$1</mark>");
+const phraseTrou = (ex) => echapper(ex).replace(/\[(.+?)\]/, '<span class="trou" role="img" aria-label="mot manquant"></span>');
+// Typographie française : espaces insécables et apostrophes courbes.
+const typo = (html) => html.replace(/ ([?!:;»])/g, "\u00a0$1").replace(/« /g, "«\u00a0").replace(/'|&#39;/g, "’");
+const sansAccent = (s) => s.normalize("NFD").replace(/\p{M}/gu, "").replace(/['’\u00a0]/g, " ").toLowerCase();
+const initiale = (m) => sansAccent(m.mot).replace(/^s /, "").match(/[a-z]/)?.[0] ?? "a";
+
+const TRACES = {
+  fermer: '<path d="M6 6l12 12M18 6L6 18"/>',
+  retour: '<path d="M15 5l-7 7 7 7"/>',
+  suite: '<path d="M9 5l7 7-7 7"/>',
+  reglages: '<path d="M4 8h9M19 8h1M4 16h1M11 16h9"/><circle cx="16" cy="8" r="2.5"/><circle cx="8" cy="16" r="2.5"/>',
+  jour: '<path d="M6 3.5h12v17l-6-4.5-6 4.5z"/>',
+  lecons: '<path d="M9 6h11M9 12h11M9 18h11M4 6h.5M4 12h.5M4 18h.5"/>',
+  mots: '<path d="M5 5.5A2.5 2.5 0 0 1 7.5 3H19v15H7.5A2.5 2.5 0 0 0 5 20.5zM5 20.5A2.5 2.5 0 0 0 7.5 21H19v-3"/>',
+  juste: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
+  suivi: '<path d="M5 20v-6M12 20V9M19 20V4"/>',
+  son: '<path d="M5 9.5v5h3.5L13 18V6L8.5 9.5zM16.5 9a4 4 0 0 1 0 6"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  loupe: '<circle cx="11" cy="11" r="6"/><path d="M15.5 15.5L20 20"/>',
+};
+const icone = (nom) => `<svg class="icone" viewBox="0 0 24 24" aria-hidden="true">${TRACES[nom]}</svg>`;
+
+const barreEtat = document.querySelector('meta[name="theme-color"]');
+
+// `genre` choisit la mise en page ; `onglet` affiche la navigation du bas.
+function afficher(html, { genre = "", onglet = null } = {}) {
+  vue.className = genre;
+  vue.innerHTML = typo(html + (onglet ? navigation(onglet) : ""));
+  window.scrollTo(0, 0);
+  vue.querySelector("h1")?.focus({ preventScroll: true });
+  accorderBarreEtat();
+}
+
+// La barre d'état du téléphone prend la couleur de la page.
+function accorderBarreEtat() {
+  barreEtat.content = getComputedStyle(document.body).backgroundColor;
+}
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", accorderBarreEtat);
+
+const navigation = (actif) => `
+  <nav aria-label="Navigation principale">${[["#/", "jour", "Aujourd'hui"], ["#/lecons", "lecons", "Leçons"], ["#/mots", "mots", "Dictionnaire"], ["#/suivi", "suivi", "Suivi"]]
+    .map(([h, i, t]) => `<a href="${h}" ${h === actif ? 'aria-current="page"' : ""}>${icone(i)}<span>${t}</span></a>`).join("")}</nav>`;
+
+// Une colonne de dictionnaire : un mot par ligne, séparés par un filet.
+const colonne = (mots, href, mention = (m) => `<i>${m.nature}</i>`) => {
+  const lignes = mots.slice(0, 5).map((m) => `<span class="ligne"><b>${m.mot}</b>${mention(m)}</span>`).join("");
+  return href ? `<a class="colonne" href="${href}">${lignes}</a>` : `<div class="colonne">${lignes}</div>`;
+};
+const resteDe = (mots) => (mots.length > 5 ? `<p class="reste">et ${pluriel(mots.length - 5, "autre")}</p>` : "");
+
+const ligne = (titre, contenu) => (contenu?.length ? `<div><dt>${titre}</dt><dd>${Array.isArray(contenu) ? contenu.join(", ") : contenu}</dd></div>` : "");
+const details = (m, complet = false) => `
+  <p class="def">${m.def}</p>
+  ${m.ex ? `<p class="exemple">${phrase(m.ex)}</p>` : ""}
+  ${complet && m.ex2 ? `<p class="exemple">${phrase(m.ex2)}</p>` : ""}
+  <dl>
+    ${ligne("On dit", m.avec)}
+    ${ligne("Synonymes", m.syn)}
+    ${ligne("Contraire", m.ant)}
+    ${ligne("Famille", m.fam)}
+    ${ligne("Emploi", m.reg)}
+    ${ligne("À retenir", m.astuce)}
+  </dl>`;
+
+const nature = (m) => {
+  const feminin = m.forme?.split(", ")[1];
+  return `${m.phon ? `<span class="phon" aria-hidden="true">[${m.phon}]</span> ` : ""}<i>${m.nature}${feminin ? `, féminin ${feminin}` : ""}</i>`;
+};
+
+// Prononciation par la voix du téléphone.
+const ecouter = (m) => ("speechSynthesis" in window
+  ? `<button class="rond son" data-dire="${echapper(m.mot)}" aria-label="Écouter la prononciation">${icone("son")}</button>` : "");
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-dire]");
+  if (!b) return;
+  speechSynthesis.cancel();
+  const parole = new SpeechSynthesisUtterance(b.dataset.dire);
+  parole.lang = "fr-FR";
+  parole.rate = 0.9;
+  speechSynthesis.speak(parole);
+});
+
+const dansJours = (d) => (d <= 1 ? "demain" : `dans ${d} jours`);
+
+// ---------- Aujourd'hui ----------
+
+// Une seule action principale à la fois : réviser, puis faire le bilan, puis découvrir.
+function accueil() {
+  const j = jour();
+  const aRevoir = P.motsARevoir(progression, j).map((m) => PAR_MOT.get(m));
+  const enCours = seanceEnCours();
+  const index = enCours?.lecon ?? P.prochaineLecon(progression, LECONS.length);
+  const lecon = LECONS[index];
+  const motsDe = (i) => MOTS.filter((m) => m.lecon === i);
+  const lien = `#/lecon/${index}`;
+  const prochaine = P.prochaineEcheance(progression);
+  const serie = P.serie(progression, j);
+  const debut = !progression.jours.length;
+  const bilanDu = enCours?.bilan ?? MODULES.findIndex((_, i) => moduleFini(i) && !progression.bilans[i]);
+
+  let bloc;
+  if (aRevoir.length) {
+    const serieEntiere = aRevoir.length <= P.SERIE_REVISION;
+    bloc = {
+      titre: `${pluriel(aRevoir.length, "mot")} à revoir`,
+      texte: serieEntiere ? "Un passage rapide pour les fixer en mémoire." : `On commence par les ${P.SERIE_REVISION} plus urgents.`,
+      corps: colonne(aRevoir, "#/revision") + resteDe(aRevoir),
+      actions: `<a class="bouton" href="#/revision">Réviser</a>
+        ${lecon ? `<a class="lien" href="${lien}">${enCours?.lecon !== undefined ? "Reprendre" : "Passer à"} la leçon « ${lecon.titre} »</a>` : ""}`,
+    };
+  } else if (bilanDu >= 0 && (enCours?.bilan !== undefined || progression.derniereLecon !== j)) {
+    bloc = {
+      titre: "L'heure du bilan",
+      texte: `Tu as terminé le module « ${MODULES[bilanDu].titre} ». 25 questions pour vérifier ce qui reste, environ 6 minutes.`,
+      corps: colonne(leconsDuModule(bilanDu).map((i) => ({ mot: LECONS[i].titre })), `#/bilan/${bilanDu}`, () => icone("juste")),
+      actions: `<a class="bouton" href="#/bilan/${bilanDu}">${enCours ? "Reprendre le bilan" : "Commencer le bilan"}</a>
+        ${lecon ? `<a class="lien" href="${lien}">Plus tard, passer à « ${lecon.titre} »</a>` : ""}`,
+    };
+  } else if (!lecon) {
+    bloc = {
+      titre: "Tout est découvert",
+      texte: `Les ${TOTAL} mots du programme sont dans ta mémoire. Prochaine révision ${dansJours(prochaine - j)}. Continue avec les mots que tu croises.`,
+      corps: colonne(motsDe(progression.lecons.at(-1)), "#/mots"),
+      actions: '<a class="bouton second" href="#/ajouter">Ajouter un mot</a><a class="lien" href="#/entrainement">S\'entraîner librement</a>',
+    };
+  } else if (progression.derniereLecon === j && enCours?.lecon === undefined) {
+    const derniere = progression.lecons.at(-1);
+    bloc = {
+      titre: "C'est fait pour aujourd'hui",
+      texte: `Prochaine révision ${dansJours(prochaine - j)}.`,
+      corps: colonne(motsDe(derniere), `#/relire/${derniere}`),
+      actions: `<a class="bouton second" href="${lien}">Leçon suivante : ${lecon.titre}</a>
+        <a class="lien" href="#/entrainement">S'entraîner librement</a>`,
+    };
+  } else {
+    bloc = {
+      titre: lecon.titre,
+      texte: debut ? "Cinq mots à découvrir, un petit quiz, puis des rappels au bon moment." : `Leçon ${index + 1} sur ${LECONS.length}, environ 8 minutes.`,
+      corps: colonne(motsDe(index), lien),
+      actions: `<a class="bouton" href="${lien}">${enCours?.lecon !== undefined ? "Reprendre la leçon" : "Découvrir ces cinq mots"}</a>`,
+    };
+  }
+
+  const jours = P.semaine(progression, j);
+  const faits = jours.filter((d) => d.fait).length;
+  const date = new Date().toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long" });
+
+  afficher(`
+    <header class="tete">
+      <p class="date">${date}</p>
+      <a class="rond" href="#/reglages" aria-label="Sauvegarde et réglages">${icone("reglages")}</a>
+    </header>
+    <div class="semaine">
+      <ol role="img" aria-label="${pluriel(faits, "jour")} d'activité cette semaine">${jours.map((d, i) =>
+        `<li class="${d.fait ? "fait" : ""} ${d.aujourdhui ? "auj" : ""}">${"LMMJVSD"[i]}</li>`).join("")}</ol>
+      ${serie > 1 ? `<p>${serie} jours de suite</p>` : ""}
+    </div>
+    <section class="hero">
+      <h1 tabindex="-1">${bloc.titre}</h1>
+      <p>${bloc.texte}</p>
+      ${bloc.corps}
+    </section>
+    <div class="actions">${bloc.actions}</div>`, { genre: "accueil", onglet: "#/" });
+}
+
+// ---------- Leçons ----------
+
+const moduleFini = (i) => leconsDuModule(i).every((k) => progression.lecons.includes(k));
+
+function sommaire() {
+  const enCours = seanceEnCours();
+  const suivante = enCours?.lecon ?? P.prochaineLecon(progression, LECONS.length);
+  const ouvert = LECONS[suivante]?.module ?? MODULES.length - 1;
+  const n = progression.lecons.length;
+  const uneLecon = (i) => {
+    const l = LECONS[i];
+    const faite = progression.lecons.includes(i);
+    const etat = faite ? "Terminée, à relire" : i === enCours?.lecon ? "En cours" : i === suivante ? "À suivre" : l.mots.slice(0, 2).map((m) => m.mot).join(", ") + "…";
+    return `<li><a href="#/${faite ? "relire" : "lecon"}/${i}" class="${faite ? "faite" : ""} ${i === suivante ? "suivante" : ""}">
+      <span class="numero">${i + 1}</span>
+      <span class="intitule"><b>${l.titre}</b><small>${etat}</small></span>
+      ${icone(faite ? "juste" : "suite")}</a></li>`;
+  };
+  const leBilan = (i) => {
+    const b = progression.bilans[i];
+    if (!moduleFini(i)) return '<li class="bilan"><span class="intitule"><b>Bilan du module</b><small>Après les cinq leçons</small></span></li>';
+    const etat = enCours?.bilan === i ? "En cours" : !b ? "À passer" : `${b.justes} sur ${b.total}${P.bilanReussi(b) ? ", module acquis" : ", à retenter"}`;
+    return `<li><a href="#/bilan/${i}" class="${P.bilanReussi(b) ? "faite" : "suivante"}"><span class="numero"></span>
+      <span class="intitule"><b>Bilan du module</b><small>${etat}</small></span>${icone(P.bilanReussi(b) ? "juste" : "suite")}</a></li>`;
+  };
+  afficher(`
+    <header class="titre"><h1 tabindex="-1">Leçons</h1>
+      <p>${n ? `${pluriel(n, "leçon terminée", "leçons terminées")} sur ${LECONS.length}` : `${MODULES.length} modules, ${LECONS.length} leçons, ${TOTAL} mots. Commence par le thème qui te plaît.`}</p></header>
+    <div class="modules">${MODULES.map((m, i) => {
+      const l = leconsDuModule(i);
+      return `<details ${i === ouvert ? "open" : ""}>
+        <summary><span class="intitule"><small>Module ${i + 1}</small><b>${m.titre}</b></span><small>${l.filter((k) => progression.lecons.includes(k)).length} / ${l.length}</small></summary>
+        <ol class="lecons">${l.map(uneLecon).join("")}${leBilan(i)}</ol></details>`;
+    }).join("")}</div>`, { genre: "page", onglet: "#/lecons" });
+}
+
+// ---------- Fiches ----------
+
+// Fait défiler les cinq fiches, au bouton ou en glissant le doigt.
+function fiches(index, { depart = 0, fermer = "#/", dernier, surPas = () => {}, surFin }) {
+  const mots = MOTS.filter((m) => m.lecon === index);
+  const etapes = mots.length + 1; // les fiches, puis « le point »
+  const montrer = (i, sens) => {
+    surPas(i);
+    if (i === mots.length) return lePoint();
+    const m = mots[i];
+    // L'onglet du bord descend le long de la page selon la place de la lettre dans l'alphabet.
+    const rang = initiale(m).charCodeAt(0) - 97;
+    afficher(`
+      <header class="barre">
+        <a class="rond" href="${fermer}" aria-label="Fermer la leçon">${icone("fermer")}</a>
+        <div class="segments" role="img" aria-label="Mot ${i + 1} sur ${mots.length}">${segments(i)}</div>
+      </header>
+      <span class="onglet" style="--rang:${rang}" aria-hidden="true">${initiale(m).toUpperCase()}</span>
+      <article class="fiche ${sens}">
+        <h1 class="mot" tabindex="-1" style="--n:${m.mot.length}">${m.mot}</h1>
+        <p class="nature">${nature(m)}${ecouter(m)}</p>
+        ${details(m)}
+      </article>
+      <div class="actions cote">
+        ${i ? `<button class="rond second" id="avant" aria-label="Mot précédent">${icone("retour")}</button>` : ""}
+        <button class="bouton" id="apres">${i < mots.length - 1 ? "Mot suivant" : "Continuer"}</button>
+      </div>`, { genre: "immersif" });
+    const avancer = () => montrer(i + 1, "droite");
+    const reculer = () => i && montrer(i - 1, "gauche");
+    vue.querySelector("#avant")?.addEventListener("click", reculer);
+    vue.querySelector("#apres").addEventListener("click", avancer);
+    glisser(vue.querySelector(".fiche"), avancer, reculer);
+  };
+  const segments = (i) => Array.from({ length: etapes }, (_, k) => `<i class="${k <= i ? "plein" : ""}"></i>`).join("");
+  // Après les fiches : une nuance, un piège ou une méthode qui relie les mots entre eux.
+  const lePoint = () => {
+    const { point } = LECONS[index];
+    afficher(`
+      <header class="barre">
+        <a class="rond" href="${fermer}" aria-label="Fermer la leçon">${icone("fermer")}</a>
+        <div class="segments" role="img" aria-label="Dernière étape avant le quiz">${segments(mots.length)}</div>
+      </header>
+      <article class="fiche point droite">
+        <p class="nature"><i>Le point</i></p>
+        <h1 tabindex="-1">${point.titre}</h1>
+        <p class="def">${point.texte}</p>
+      </article>
+      <div class="actions cote">
+        <button class="rond second" id="avant" aria-label="Revenir aux mots">${icone("retour")}</button>
+        <button class="bouton" id="apres">${dernier}</button>
+      </div>`, { genre: "immersif" });
+    const reculer = () => montrer(mots.length - 1, "gauche");
+    vue.querySelector("#avant").addEventListener("click", reculer);
+    vue.querySelector("#apres").addEventListener("click", surFin);
+    // Glisser ne lance jamais le quiz : on n'y entre que par le bouton.
+    glisser(vue.querySelector(".fiche"), () => {}, reculer);
+  };
+  montrer(depart, "");
+}
+
+function glisser(zone, versGauche, versDroite) {
+  let x = null, y;
+  zone.addEventListener("touchstart", (e) => {
+    const t = e.touches[0];
+    // Les bords sont réservés au geste retour d'Android.
+    x = e.touches.length === 1 && t.clientX > 28 && t.clientX < innerWidth - 28 ? t.clientX : null;
+    y = t.clientY;
+  }, { passive: true });
+  zone.addEventListener("touchend", (e) => {
+    if (x === null) return;
+    const dx = e.changedTouches[0].clientX - x, dy = e.changedTouches[0].clientY - y;
+    if (Math.abs(dx) > 56 && Math.abs(dx) > 2 * Math.abs(dy)) (dx < 0 ? versGauche : versDroite)();
+  }, { passive: true });
+}
+
+function lecon(index) {
+  if (!LECONS[index] || progression.lecons.includes(index)) return aller("#/");
+  const cles = LECONS[index].mots.map((m) => m.mot);
+  const vus = new Set([...Object.keys(progression.mots), ...cles]);
+  const enCours = seanceEnCours();
+  const reprise = enCours?.lecon === index ? enCours : null;
+
+  const quiz = (etat) => jouer(etat, vus, {
+    surEtape: (e) => garderSeance({ lecon: index, quiz: e }),
+    surFin: (e) => situation(index, () => {
+      enregistrer(P.terminerLecon(progression, index, cles, jour()));
+      oublierSeance();
+      bilan(e, cles, "Leçon terminée", "Rendez-vous demain pour une première révision.");
+    }),
+  });
+  if (reprise?.quiz) return quiz(reprise.quiz);
+  fiches(index, {
+    depart: reprise?.fiche ?? 0,
+    dernier: "Passer au quiz",
+    surPas: (i) => garderSeance({ lecon: index, fiche: i }),
+    surFin: () => quiz(nouvelEtat(quizLecon(cles, vus))),
+  });
+}
+
+function relire(index) {
+  if (!progression.lecons.includes(index)) return aller("#/lecons");
+  fiches(index, { fermer: "#/lecons", dernier: "Terminer", surFin: () => aller("#/lecons") });
+}
+
+// ---------- Mise en situation ----------
+
+// Un court texte à compléter avec les cinq mots de la leçon, tels qu'on les écrirait vraiment.
+// La ponctuation reste collée au blanc qui la précède.
+const COLLER = /(<button class="blanc[^>]*>[^<]*<\/button>|<b class="[^"]*">[^<]*<\/b>)([.,…)]+)/g;
+
+function situation(index, surFin) {
+  const { morceaux, mots } = decouper(LECONS[index].texte);
+  const reserve = melanger(mots.map((_, i) => i));
+  const places = Array(mots.length).fill(null); // blanc -> indice du mot posé
+  let corrige = false;
+
+  const dessiner = () => {
+    const complet = places.every((x) => x !== null);
+    const justes = places.filter((x, i) => mots[x] === mots[i]).length;
+    const blanc = (i) => {
+      const x = places[i];
+      if (!corrige) return `<button class="blanc ${x === null ? "" : "pose"}" data-blanc="${i}" aria-label="${x === null ? `Blanc ${i + 1}` : `${mots[x]}, retirer`}">${x === null ? "" : mots[x]}</button>`;
+      return mots[x] === mots[i] ? `<b class="juste">${mots[i]}</b>` : `<s>${mots[x]}</s> <b class="corrige">${mots[i]}</b>`;
+    };
+    afficher(`
+      <header class="barre">
+        <a class="rond" href="#/" aria-label="Quitter, la progression est gardée">${icone("fermer")}</a>
+        <progress max="1" value="1" aria-label="Dernière étape"></progress>
+      </header>
+      <section class="question">
+        <h1 tabindex="-1">${corrige ? (justes === mots.length ? "Texte parfait" : `${justes} sur ${mots.length} à leur place`) : "Mets les cinq mots en situation"}</h1>
+        <p class="enonce situation">${morceaux.map((x) => ("blanc" in x ? blanc(x.blanc) : echapper(x.texte))).join("").replace(COLLER, '<span class="colle">$1$2</span>')}</p>
+        ${corrige ? "" : `<div class="reserve" role="group" aria-label="Mots à placer">${reserve.map((i) => `<button data-mot="${i}" ${places.includes(i) ? "disabled" : ""}>${mots[i]}</button>`).join("")}</div>`}
+      </section>
+      <div class="actions cote">${corrige ? '<button class="bouton" id="suite">Terminer la leçon</button>' : `<button class="bouton" id="verifier" ${complet ? "" : "disabled"}>Vérifier</button>`}</div>`, { genre: "quiz texte" });
+    vue.querySelectorAll("[data-mot]").forEach((b) => b.addEventListener("click", () => {
+      places[places.indexOf(null)] = +b.dataset.mot;
+      dessiner();
+    }));
+    vue.querySelectorAll(".pose").forEach((b) => b.addEventListener("click", () => { places[b.dataset.blanc] = null; dessiner(); }));
+    vue.querySelector("#verifier")?.addEventListener("click", () => { corrige = true; dessiner(); });
+    vue.querySelector("#suite")?.addEventListener("click", surFin);
+  };
+  dessiner();
+}
+
+// ---------- Révision, bilan de module, entraînement ----------
+
+const motsVus = () => new Set(Object.keys(progression.mots));
+
+function revision() {
+  const mots = P.motsARevoir(progression, jour()).slice(0, P.SERIE_REVISION);
+  if (!mots.length) return aller("#/");
+  const vus = motsVus();
+  jouer(nouvelEtat(quizRevision(mots, progression, vus)), vus, {
+    surReponse: (mot, juste) => enregistrer(P.noterRevision(progression, mot, juste, jour())),
+    surFin: (e) => bilan(e, mots, "Révision terminée",
+      e.rates.length ? "Les mots manqués reviennent demain, les autres plus tard." : "Ces mots reviendront plus tard, de plus en plus espacés."),
+  });
+}
+
+function bilanDeModule(i) {
+  if (!MODULES[i] || !moduleFini(i)) return aller("#/lecons");
+  const cles = MOTS.filter((m) => LECONS[m.lecon]?.module === i).map((m) => m.mot);
+  const vus = motsVus();
+  const enCours = seanceEnCours();
+  jouer(enCours?.bilan === i ? enCours.quiz : nouvelEtat(quizMixte(cles, vus)), vus, {
+    surEtape: (e) => garderSeance({ bilan: i, quiz: e }),
+    surFin: (e) => {
+      enregistrer(P.noterBilan(progression, i, e.justes, e.total, e.rates, jour()));
+      oublierSeance();
+      const reussi = P.bilanReussi(progression.bilans[i]);
+      bilan(e, cles, reussi ? "Module acquis" : "Encore un effort",
+        reussi ? "Les mots manqués repassent en révision demain." : "Il faut 20 bonnes réponses sur 25. Révise quelques jours, puis retente le bilan depuis l'onglet Leçons.");
+    },
+  });
+}
+
+// Sans effet sur le calendrier des révisions : on peut s'entraîner autant qu'on veut.
+function entrainement() {
+  const mots = P.motsAEntrainer(progression);
+  if (!mots.length) return aller("#/");
+  const vus = motsVus();
+  jouer(nouvelEtat(quizMixte(mots, vus)), vus, {
+    surFin: (e) => bilan(e, mots, "Entraînement terminé", "Tes révisions prévues ne changent pas."),
+  });
+}
+
+// ---------- Quiz ----------
+
+const CONSIGNES = {
+  sens: "Que signifie ce mot ?",
+  mot: "Quel est ce mot ?",
+  trou: "Complète la phrase",
+  ecrire: "Écris ce mot de mémoire",
+};
+
+// Pose les questions ; une question ratée revient en fin de série jusqu'à être réussie.
+// `surReponse` n'est appelé qu'au premier essai, le seul qui compte pour la note.
+function jouer(etat, vus, { surEtape = () => {}, surReponse = () => {}, surFin }) {
+  const poser = () => {
+    if (!etat.file.length) return surFin(etat);
+    surEtape(etat);
+    const q = etat.file.shift();
+    const m = PAR_MOT.get(q.mot);
+    const ex = exemple(m, q.second);
+    const enonce = {
+      sens: `<div class="carton"><p class="mot" style="--n:${m.mot.length}">${m.mot}</p><p class="nature">${nature(m)}${ecouter(m)}</p></div>`,
+      mot: `<p class="enonce">${m.def}</p>`,
+      trou: `<p class="enonce">${phraseTrou(ex)}</p>`,
+      ecrire: `<p class="enonce">${m.def}</p><p class="nature"><i>${m.nature}</i>, commence par « ${m.mot[0]} »</p>`,
+    }[q.type];
+
+    afficher(`
+      <header class="barre">
+        <a class="rond" href="#/" aria-label="Quitter, la progression est gardée">${icone("fermer")}</a>
+        <progress max="${etat.total}" value="${etat.reussies}" aria-label="Avancement"></progress>
+      </header>
+      <section class="question">
+        <h1 tabindex="-1">${CONSIGNES[q.type]}${q.reprise ? " <small>Deuxième chance</small>" : ""}</h1>
+        ${enonce}
+        ${q.type === "ecrire" ? `<form class="ecrit"><input id="reponse" aria-label="Ta réponse" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="done">
+          <button class="bouton">Valider</button><button type="button" class="lien" id="passer">Je ne sais plus</button></form>` : ""}
+        <div class="choix">${q.choix.map((c, i) => `<button class="option ${q.type === "sens" ? "" : "terme"}" data-i="${i}">
+          <span>${q.type === "sens" ? PAR_MOT.get(c).def : c}</span></button>`).join("")}</div>
+      </section>
+      <div id="verdict" role="status"></div>`, { genre: "quiz" });
+
+    const boutons = [...vue.querySelectorAll(".option")];
+    const choisir = (b) => {
+      const juste = q.choix[b.dataset.i] === q.mot;
+      // Seules la bonne réponse et l'éventuelle erreur restent : l'œil va droit à l'essentiel.
+      for (const x of boutons) {
+        x.disabled = true;
+        if (q.choix[x.dataset.i] === q.mot) { x.classList.add("juste"); x.insertAdjacentHTML("beforeend", icone("juste")); }
+        else if (x === b) { x.classList.add("faux"); x.insertAdjacentHTML("beforeend", icone("fermer")); }
+        else x.hidden = true;
+      }
+      conclure(juste, juste ? "Exact" : "Pas tout à fait");
+    };
+    const conclure = (juste, titre) => {
+      if (!q.reprise) {
+        if (juste) etat.justes++;
+        else etat.rates.push(q.mot);
+        surReponse(q.mot, juste);
+      }
+      if (juste) etat.reussies++;
+      else etat.file.push({ ...creerQuestion(q.mot, q.type, vus), reprise: true });
+      surEtape(etat);
+      vue.querySelector("progress").value = etat.reussies;
+      if (q.type === "trou") vue.querySelector(".enonce").innerHTML = typo(phrase(ex));
+
+      const rappel = q.type === "trou" ? m.def : phrase(m.ex || m.def);
+      const zone = document.getElementById("verdict");
+      zone.className = juste ? "juste" : "faux";
+      zone.innerHTML = typo(`
+        <h2>${icone(juste ? "juste" : "fermer")}${titre}</h2>
+        <p class="exemple">${rappel}</p>
+        <button class="bouton" id="suite">Continuer</button>`);
+      vue.style.setProperty("--verdict", `${zone.offsetHeight}px`);
+      const suite = document.getElementById("suite");
+      // Un double appui sur une réponse ne doit pas faire sauter l'explication.
+      const ouvert = performance.now();
+      suite.addEventListener("click", () => performance.now() - ouvert > 350 && poser());
+      suite.focus({ preventScroll: true });
+    };
+    boutons.forEach((b) => b.addEventListener("click", () => choisir(b)));
+
+    const formulaire = vue.querySelector(".ecrit");
+    if (!formulaire) return;
+    const champ = vue.querySelector("#reponse");
+    champ.focus();
+    const rendre = (saisie) => {
+      const note = saisie === null ? "faux" : corriger(saisie, m);
+      const donne = echapper(saisie ?? "").trim();
+      formulaire.outerHTML = typo(`<p class="ecrite">${note === "exact" ? "" : donne ? `<s>${donne}</s> ` : ""}<b class="${note === "faux" ? "corrige" : "juste"}">${m.mot}</b></p>`);
+      conclure(note !== "faux", { exact: "Exact", accent: "Juste, attention à l'orthographe", faux: "Pas tout à fait" }[note]);
+    };
+    formulaire.addEventListener("submit", (e) => { e.preventDefault(); if (champ.value.trim()) rendre(champ.value); });
+    vue.querySelector("#passer").addEventListener("click", () => rendre(null));
+  };
+  poser();
+}
+
+function bilan(etat, cles, titre, message) {
+  const rates = new Set(etat.rates);
+  // Les mots manqués en premier : ce sont eux qui méritent un dernier regard.
+  const mots = cles.map((c) => PAR_MOT.get(c)).sort((a, b) => rates.has(b.mot) - rates.has(a.mot));
+  const reste = P.motsARevoir(progression, jour()).length;
+  const sansFaute = !rates.size;
+  afficher(`
+    <section class="hero">
+      <h1 tabindex="-1">${sansFaute ? "Sans faute" : titre}</h1>
+      <p>${sansFaute ? `${titre}. ` : `${etat.justes} sur ${etat.total} du premier coup. `}${message}</p>
+      ${colonne(mots, null, (m) => (rates.has(m.mot) ? "<i class=\"rouge\">à retravailler</i>" : icone("juste")))}
+      ${resteDe(mots)}
+    </section>
+    <div class="actions">
+      ${reste ? `<a class="bouton" href="#/revision">Réviser ${reste > P.SERIE_REVISION ? "la suite" : pluriel(reste, "mot")}</a><a class="lien" href="#/">Terminer</a>` : '<a class="bouton" href="#/">Terminer</a>'}
+    </div>`, { genre: "accueil fin" });
+}
+
+// ---------- Mon dictionnaire ----------
+
+function mesMots() {
+  const vus = MOTS.filter((m) => progression.mots[m.mot]).sort((a, b) => a.mot.localeCompare(b.mot, "fr"));
+  const acquis = vus.filter((m) => progression.mots[m.mot].palier >= P.PALIER_ACQUIS).length;
+  if (!vus.length) {
+    return afficher(`
+      <header class="titre"><h1 tabindex="-1">Mon dictionnaire</h1>
+        <p>Il est encore vierge. Les mots des leçons viendront s'y ranger, et tu peux y ajouter ceux que tu croises.</p></header>
+      <p class="alphabet" aria-hidden="true">${[..."abcdefghijklmnopqrstuvwxyz"].map((l) => `<span>${l}</span>`).join("")}</p>
+      <div class="actions"><a class="bouton" href="#/lecon/${seanceEnCours()?.lecon ?? 0}">Découvrir mes premiers mots</a><a class="lien" href="#/ajouter">Ajouter un mot</a></div>`,
+    { genre: "page", onglet: "#/mots" });
+  }
+  const etat = (m) => {
+    const { palier, echeance } = progression.mots[m.mot];
+    if (palier >= P.PALIER_ACQUIS) return "<i>acquis</i>";
+    const d = echeance - jour();
+    return d <= 0 ? '<i class="rouge">à revoir</i>' : `<i>revient ${dansJours(d)}</i>`;
+  };
+  const lettres = [...new Set(vus.map(initiale))];
+  afficher(`
+    <header class="titre"><h1 tabindex="-1">Mon dictionnaire</h1>
+      <p>${pluriel(vus.length, "mot")}${acquis ? `, dont ${pluriel(acquis, "acquis", "acquis")}` : ""}</p>
+      <a class="rond ajout" href="#/ajouter" aria-label="Ajouter un mot">${icone("plus")}</a></header>
+    <label class="recherche">${icone("loupe")}<input type="search" id="filtre" placeholder="Chercher un mot ou un sens" aria-label="Chercher un mot ou un sens" autocomplete="off" enterkeyhint="search"></label>
+    ${lettres.map((l) => `<section class="lettre"><h2>${l.toUpperCase()}</h2><div>${vus.filter((m) => initiale(m) === l).map((m) => `
+      <details data-cle="${echapper(sansAccent(`${m.mot} ${m.def} ${m.syn.join(" ")}`))}">
+        <summary><b>${m.mot}</b><small>${etat(m)}</small></summary>
+        <div class="fiche"><p class="nature">${nature(m)}${ecouter(m)}</p>${details(m, true)}${m.perso ? `<button class="lien" data-retirer="${echapper(m.mot)}">Retirer de mon dictionnaire</button>` : ""}</div>
+      </details>`).join("")}</div></section>`).join("")}
+    <p class="calme" id="aucun" hidden>Aucun de tes mots ne correspond.</p>`, { genre: "page", onglet: "#/mots" });
+  vue.querySelectorAll("[data-retirer]").forEach((b) => b.addEventListener("click", () => {
+    if (!confirm(`Retirer « ${b.dataset.retirer} » et son suivi ?`)) return;
+    enregistrer(P.retirerDuCarnet(progression, b.dataset.retirer));
+    installerCarnet(progression.carnet);
+    mesMots();
+  }));
+  document.getElementById("filtre").addEventListener("input", (e) => {
+    const t = sansAccent(e.target.value.trim());
+    let n = 0;
+    vue.querySelectorAll("details").forEach((d) => { d.hidden = !d.dataset.cle.includes(t); if (!d.hidden) n++; });
+    vue.querySelectorAll(".lettre").forEach((s) => { s.hidden = !s.querySelector("details:not([hidden])"); });
+    document.getElementById("aucun").hidden = n > 0;
+  });
+}
+
+// Les mots croisés dans la vie rejoignent les mêmes révisions que ceux du programme.
+function ajouter() {
+  afficher(`
+    <header class="barre"><a class="rond" href="#/mots" aria-label="Retour au dictionnaire">${icone("retour")}</a></header>
+    <header class="titre"><h1 tabindex="-1">Ajouter un mot</h1>
+      <p>Un mot lu ou entendu ? Il entrera dans tes révisions dès demain.</p></header>
+    <form class="champs">
+      <label>Mot<input id="c-mot" maxlength="40" autocapitalize="off" autocomplete="off" required></label>
+      <label>Nature<select id="c-nature">${P.NATURES.map((n) => `<option>${n}</option>`).join("")}</select></label>
+      <label>Définition<textarea id="c-def" rows="2" maxlength="200" required></textarea></label>
+      <label>Phrase d'exemple, avec le mot tel quel (facultatif)<textarea id="c-ex" rows="2" maxlength="240"></textarea></label>
+      <p class="rouge" id="message" role="alert"></p>
+      <button class="bouton">Ajouter</button>
+    </form>`, { genre: "page" });
+  const champ = (id) => document.getElementById(`c-${id}`).value;
+  vue.querySelector(".champs").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const mot = P.nettoyer(champ("mot"), 40);
+    const message = document.getElementById("message");
+    const connu = PAR_MOT.get(mot) ?? PAR_MOT.get(mot.toLowerCase());
+    if (connu) {
+      message.textContent = connu.perso ? "Ce mot est déjà dans ton dictionnaire." : `Ce mot est au programme, leçon ${connu.lecon + 1}.`;
+      return;
+    }
+    const p = P.ajouterAuCarnet(progression, { mot, nature: champ("nature"), def: champ("def"), ex: champ("ex") }, jour());
+    if (!p) { message.textContent = "Il manque le mot ou sa définition."; return; }
+    enregistrer(p);
+    installerCarnet(p.carnet);
+    aller("#/mots");
+  });
+}
+
+// ---------- Suivi ----------
+
+const enDate = (j) => new Date(j * 86400000).toLocaleDateString("fr-FR", { timeZone: "UTC", day: "numeric", month: "long", year: "numeric" });
+
+function suivi() {
+  const j = jour();
+  const vus = Object.keys(progression.mots).length;
+  if (!vus) {
+    return afficher(`
+      <header class="titre"><h1 tabindex="-1">Suivi</h1>
+        <p>Après ta première leçon, tu verras ici ce que tu retiens, ta régularité et la date d'arrivée.</p></header>
+      <div class="actions"><a class="bouton" href="#/lecon/${seanceEnCours()?.lecon ?? 0}">Commencer</a></div>`, { genre: "page", onglet: "#/suivi" });
+  }
+  const n = progression.lecons.length;
+  const proj = P.projection(progression, j, LECONS.length);
+  const r = P.repartition(progression);
+  const taux = P.reussite(progression, j);
+  const charge = P.chargeAVenir(progression, j);
+  const max = Math.max(...charge, 1);
+  const calendrier = P.semaines(progression, j, 12);
+  const actifs = calendrier.flat().filter((d) => d.fait).length;
+  const fragiles = P.motsFragiles(progression).map((m) => PAR_MOT.get(m));
+  const parts = [["acquis", r.acquis, "acquis"], ["enCours", r.enCours, "en consolidation"], ["nouveaux", r.nouveaux, "tout frais"]];
+  const nomJour = (i) => (i === 0 ? "auj." : new Date((j + i) * 86400000).toLocaleDateString("fr-FR", { timeZone: "UTC", weekday: "short" }));
+
+  afficher(`
+    <header class="titre"><h1 tabindex="-1">Suivi</h1></header>
+    <section class="mesure"><h2>Le programme</h2>
+      <p class="chiffre">${n}<small> ${n > 1 ? "leçons" : "leçon"} sur ${LECONS.length}</small></p>
+      <progress max="${LECONS.length}" value="${n}" aria-label="${n} leçons sur ${LECONS.length}"></progress>
+      <p>${n === LECONS.length ? "Programme terminé." : proj ? `À ton rythme, environ ${pluriel(Math.max(1, Math.round(proj.parSemaine)), "leçon")} par semaine, tu auras tout vu vers le ${enDate(proj.jour)}.` : "Reprends une leçon pour estimer la date d'arrivée."}</p>
+    </section>
+    <section class="mesure"><h2>Ce que tu retiens</h2>
+      <p class="chiffre">${r.acquis}<small> ${r.acquis > 1 ? "mots acquis" : "mot acquis"} sur ${vus} ${vus > 1 ? "découverts" : "découvert"}</small></p>
+      <div class="parts" aria-hidden="true">${parts.filter(([, x]) => x).map(([c, x]) => `<i class="${c}" style="flex:${x}"></i>`).join("")}</div>
+      <ul class="legende">${parts.map(([c, x, t]) => `<li><i class="${c}"></i>${x} ${t}</li>`).join("")}</ul>
+      <p>Un mot est acquis après quatre révisions réussies, soit environ un mois.</p>
+    </section>
+    <section class="mesure"><h2>Tes réponses, sur 30 jours</h2>
+      ${taux ? `<p class="chiffre">${Math.round(taux.taux * 100)} %<small> de bonnes réponses</small></p>
+      <p>${taux.taux < 0.7 ? "C'est un peu juste : fais une pause dans les nouvelles leçons et révise quelques jours." : taux.taux > 0.95 ? "Très solide. Tu peux accélérer les leçons si tu en as envie." : "Bon équilibre : assez difficile pour progresser, assez facile pour durer."}</p>` : "<p>Les premiers résultats arriveront avec ta première révision.</p>"}
+    </section>
+    <section class="mesure"><h2>Ta régularité, sur 12 semaines</h2>
+      <p class="chiffre">${actifs}<small> ${actifs > 1 ? "jours d'activité" : "jour d'activité"}</small></p>
+      <div class="calendrier" role="img" aria-label="${pluriel(actifs, "jour")} d'activité en 12 semaines">${calendrier.map((s) => `<span>${s.map((d) => `<i class="${d.fait ? "fait" : ""} ${d.aujourdhui ? "auj" : ""} ${d.futur ? "futur" : ""}"></i>`).join("")}</span>`).join("")}</div>
+    </section>
+    <section class="mesure"><h2>Révisions des 7 prochains jours</h2>
+      <ol class="charge">${charge.map((c, i) => `<li><span>${c}</span><i style="--v:${c / max}"></i><small>${nomJour(i)}</small></li>`).join("")}</ol>
+    </section>
+    <section class="mesure"><h2>Mots qui te résistent</h2>
+      ${fragiles.length ? colonne(fragiles, null, (m) => `<i>${progression.mots[m.mot].erreurs} erreurs</i>`) + resteDe(fragiles) : "<p>Aucun pour l'instant. Un mot apparaît ici après deux erreurs.</p>"}
+      <div class="actions"><a class="bouton second" href="#/entrainement">S'entraîner sur ${pluriel(Math.min(10, vus), "mot")}</a></div>
+    </section>`, { genre: "page suivi", onglet: "#/suivi" });
+}
+
+// ---------- Sauvegarde ----------
+
+function reglages() {
+  afficher(`
+    <header class="barre"><a class="rond" href="#/" aria-label="Retour à l'accueil">${icone("retour")}</a></header>
+    <header class="titre"><h1 tabindex="-1">Sauvegarde</h1>
+      <p>Ta progression n'existe que sur ce téléphone. Garde une copie de temps en temps, et avant de changer d'appareil.</p></header>
+    <div class="empile">
+      <button class="bouton" id="exporter">Télécharger une copie</button>
+      <label class="bouton second">Restaurer une copie<input type="file" id="importer" accept=".json,application/json"></label>
+    </div>
+    <p class="calme" id="message" role="status">Restaurer remplace la progression actuelle par celle du fichier.</p>`, { genre: "page" });
+
+  vue.querySelector("#exporter").addEventListener("click", () => {
+    const url = URL.createObjectURL(new Blob([JSON.stringify(progression, null, 2)], { type: "application/json" }));
+    const d = new Date();
+    const date = [d.getFullYear(), d.getMonth() + 1, d.getDate()].map((n) => String(n).padStart(2, "0")).join("-");
+    Object.assign(document.createElement("a"), { href: url, download: `motly-${date}.json` }).click();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  });
+
+  document.getElementById("importer").addEventListener("change", async (e) => {
+    const fichier = e.target.files[0];
+    if (!fichier) return;
+    const message = document.getElementById("message");
+    let p = null;
+    try { p = P.validerSauvegarde(JSON.parse(await fichier.text()), PAR_MOT, LECONS.length); } catch { /* fichier illisible */ }
+    e.target.value = "";
+    if (!p) { message.textContent = "Ce fichier n'est pas une sauvegarde de Motly. Rien n'a été modifié."; return; }
+    const n = pluriel(Object.keys(p.mots).length, "mot");
+    if (!confirm(`Remplacer la progression actuelle par cette copie (${n}) ?`)) return;
+    enregistrer(p);
+    installerCarnet(p.carnet);
+    oublierSeance();
+    message.textContent = `Progression restaurée : ${n}.`;
+  });
+}
+
+// ---------- Navigation ----------
+// Chaque écran a son adresse, pour que le bouton retour d'Android ramène à l'accueil.
+
+const ROUTES = { "": accueil, lecon, relire, revision, lecons: sommaire, mots: mesMots, ajouter, suivi, bilan: bilanDeModule, entrainement, reglages };
+const adresse = () => {
+  const [, nom = "", numero] = location.hash.split("/");
+  return { ecran: Object.hasOwn(ROUTES, nom) ? nom : "", numero: Number.parseInt(numero, 10) };
+};
+const aller = (h) => location.replace(h);
+const router = () => {
+  const { ecran, numero } = adresse();
+  ROUTES[ecran](numero);
+};
+
+window.addEventListener("hashchange", router);
+
+// L'historique ne garde jamais plus que « accueil > écran » : sans cela, le bouton
+// retour pressé depuis l'accueil relancerait une leçon déjà terminée.
+const surAccueil = () => adresse().ecran === "";
+let accueilDessous = false;
+document.addEventListener("click", (e) => {
+  const lien = e.target.closest('a[href^="#/"]');
+  if (!lien) return;
+  e.preventDefault();
+  const cible = lien.getAttribute("href");
+  if (cible === "#/") {
+    if (surAccueil()) return;
+    if (accueilDessous) { accueilDessous = false; history.back(); } else aller(cible);
+  } else if (surAccueil()) {
+    accueilDessous = true;
+    location.hash = cible;
+  } else aller(cible);
+});
+window.addEventListener("popstate", () => { if (surAccueil()) accueilDessous = false; });
+
+// L'application peut rester ouverte en arrière-plan jusqu'au lendemain.
+let dernierJour = jour();
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden || jour() === dernierJour) return;
+  dernierJour = jour();
+  if (surAccueil()) accueil();
+});
+
+router();
+
+navigator.storage?.persist?.();
+if ("serviceWorker" in navigator) {
+  // Une nouvelle version s'applique aussitôt, sauf au milieu d'une séance.
+  const dejaInstallee = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (dejaInstallee && surAccueil()) location.reload();
+  });
+  navigator.serviceWorker.register("sw.js");
+}

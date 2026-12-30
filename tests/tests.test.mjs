@@ -1,0 +1,202 @@
+// Lancer avec : node --test
+import test from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, readFileSync } from "node:fs";
+import { LECONS, MODULES, MOTS, PAR_MOT, installerCarnet } from "../js/mots.js";
+import * as P from "../js/progression.js";
+import { creerQuestion, corriger, decouper, quizLecon, quizRevision, categorie, sontProches, nouvelEtat, validerSeance } from "../js/quiz.js";
+import { versionActuelle, versionAttendue, fichiersDuCache } from "../outils/version.mjs";
+
+const simple = (s) => s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().replace(/^s'/, "");
+const crochets = (t) => [...t.matchAll(/\[(.+?)\]/g)].map(([, m]) => m);
+const memeMot = (forme, mot) => simple(forme).slice(0, 3) === simple(mot).slice(0, 3);
+
+test("contenu : 12 modules de 5 leçons de 5 mots, fiches complètes, sans doublon", () => {
+  assert.equal(MODULES.length, 12);
+  for (const m of MODULES) assert.equal(m.lecons.length, 5, m.titre);
+  for (const l of LECONS) {
+    assert.equal(l.mots.length, 5, l.titre);
+    assert.ok(l.point.titre && l.point.texte.length > 150, l.titre);
+  }
+  assert.equal(PAR_MOT.size, 300);
+  for (const m of MOTS) {
+    for (const c of ["mot", "phon", "nature", "def", "ex", "ex2", "reg", "astuce"]) assert.ok(m[c]?.trim(), `${m.mot} : ${c}`);
+    assert.ok(m.avec.length, `${m.mot} : emplois`);
+    assert.match(m.nature, /^(verbe|adjectif|nom masculin|nom féminin|adverbe|préposition|locution (adverbiale|prépositive|conjonctive))$/, m.mot);
+    assert.ok(Array.isArray(m.syn) && !m.syn.includes(m.mot), m.mot);
+    for (const e of [m.ex, m.ex2]) {
+      assert.equal(crochets(e).length, 1, `${m.mot} : un seul mot entre crochets`);
+      assert.ok(memeMot(crochets(e)[0], m.mot), `${m.mot} / ${crochets(e)[0]}`);
+    }
+  }
+});
+
+test("mises en situation : les cinq mots de la leçon, une fois chacun", () => {
+  for (const l of LECONS) {
+    const { mots, morceaux } = decouper(l.texte);
+    assert.equal(new Set(mots).size, 5, l.titre);
+    for (const m of l.mots) assert.ok(mots.some((f) => memeMot(f, m.mot)), `${l.titre} : ${m.mot}`);
+    assert.equal(morceaux.map((x) => ("blanc" in x ? `[${mots[x.blanc]}]` : x.texte)).join(""), l.texte);
+  }
+});
+
+test("questions : 4 choix distincts, la bonne réponse, aucun synonyme parmi les leurres", () => {
+  for (const m of MOTS) for (const type of ["sens", "mot", "trou"]) for (let i = 0; i < 5; i++) {
+    const q = creerQuestion(m.mot, type, new Set(MOTS.slice(0, 30).map((x) => x.mot)), Math.random, i % 2 === 1);
+    assert.equal(new Set(q.choix).size, 4);
+    assert.ok(q.choix.includes(m.mot));
+    for (const c of q.choix.filter((x) => x !== m.mot)) {
+      assert.equal(categorie(PAR_MOT.get(c)), categorie(m));
+      assert.ok(!sontProches(PAR_MOT.get(c), m), `${m.mot} / ${c}`);
+      if (type === "trou") assert.notEqual(PAR_MOT.get(c).lecon, m.lecon);
+    }
+  }
+});
+
+test("quiz de leçon : chaque mot deux fois, la phrase à trou n'est pas celle de la fiche", () => {
+  const mots = LECONS[0].mots.map((m) => m.mot);
+  const q = quizLecon(mots, new Set(mots));
+  assert.equal(q.length, 10);
+  for (const m of mots) assert.deepEqual(q.filter((x) => x.mot === m).map((x) => [x.type, x.second]), [["sens", false], ["trou", true]]);
+});
+
+test("réponse écrite : accents et féminin tolérés, faute signalée", () => {
+  const m = PAR_MOT.get("prépondérant");
+  assert.equal(corriger(" Prépondérant ", m), "exact");
+  assert.equal(corriger("prépondérante", m), "exact");
+  assert.equal(corriger("preponderant", m), "accent");
+  assert.equal(corriger("prépondérent", m), "faux");
+  assert.equal(corriger("d’ores et déjà", PAR_MOT.get("d'ores et déjà")), "exact");
+  assert.equal(corriger("sous jacent", PAR_MOT.get("sous-jacent")), "exact");
+});
+
+test("révision espacée : intervalles croissants, deux paliers perdus en cas d'erreur", () => {
+  let j = 1000;
+  let p = P.terminerLecon(P.progressionVide(), 0, ["étayer"], j);
+  assert.deepEqual(P.motsARevoir(p, j), []);
+  const ecarts = [];
+  for (let i = 0; i < 8; i++) {
+    const e = p.mots["étayer"].echeance;
+    ecarts.push(e - j);
+    j = e;
+    assert.deepEqual(P.motsARevoir(p, j), ["étayer"]);
+    assert.equal(quizRevision(["étayer"], p, new Set()).length, 1);
+    p = P.noterRevision(p, "étayer", true, j);
+  }
+  assert.deepEqual(ecarts, [1, 3, 7, 16, 35, 90, 180, 180]);
+  p = P.noterRevision(p, "étayer", false, j);
+  assert.deepEqual(p.mots["étayer"], { palier: 4, echeance: j + 1, erreurs: 1 });
+});
+
+test("bilan de module : note gardée, mots manqués remis en révision le lendemain", () => {
+  let p = P.terminerLecon(P.progressionVide(), 0, ["étayer", "réfuter"], 1000);
+  p = P.noterBilan(p, 0, 20, 25, ["étayer"], 1010);
+  assert.ok(P.bilanReussi(p.bilans[0]));
+  assert.ok(!P.bilanReussi({ justes: 19, total: 25 }));
+  assert.ok(!P.bilanReussi(undefined));
+  assert.deepEqual([p.mots["étayer"].echeance, p.mots["réfuter"].echeance], [1011, 1001]);
+  assert.deepEqual(P.reussite(p, 1010), { reponses: 25, taux: 0.8 });
+});
+
+test("suivi : charge à venir, projection et mots fragiles", () => {
+  let p = P.progressionVide();
+  assert.equal(P.projection(p, 1000, 60), null);
+  for (let i = 0; i < 10; i++) p = P.terminerLecon(p, i, LECONS[i].mots.map((m) => m.mot), 1000 + i);
+  assert.equal(P.projection(p, 1009, 60).jour, 1059);
+  assert.equal(P.chargeAVenir(p, 1009).reduce((a, b) => a + b), 50);
+  assert.deepEqual(P.chargeAVenir(p, 1009).slice(0, 3), [45, 5, 0]);
+  for (let i = 0; i < 2; i++) p = P.noterRevision(p, "réfuter", false, 1010 + i);
+  assert.deepEqual(P.motsFragiles(p), ["réfuter"]);
+  assert.equal(P.motsAEntrainer(p).length, 10);
+  assert.deepEqual(P.repartition(p), { nouveaux: 50, enCours: 0, acquis: 0 });
+});
+
+test("carnet : le mot suit les révisions, texte nettoyé, retrait complet", () => {
+  const saisie = { mot: "sérendipité", nature: "nom féminin", def: "Faire une <b>découverte</b> par hasard.", ex: "La sérendipité a donné la pénicilline." };
+  let p = P.ajouterAuCarnet(P.progressionVide(), saisie, 1000);
+  assert.equal(p.mots["sérendipité"].echeance, 1001);
+  assert.ok(!/[<>]/.test(p.carnet[0].def));
+  assert.equal(p.carnet[0].ex, "La [sérendipité] a donné la pénicilline.");
+  assert.equal(P.ajouterAuCarnet(p, saisie, 1000), null);
+  assert.equal(P.ajouterAuCarnet(p, { mot: "x", nature: "verbe", def: " " }, 1000), null);
+  assert.deepEqual(P.validerSauvegarde(JSON.parse(JSON.stringify(p)), PAR_MOT, 60), p);
+  installerCarnet(p.carnet);
+  assert.equal(creerQuestion("sérendipité", "trou").choix.length, 4);
+  installerCarnet([{ mot: "xylo", nature: "verbe", def: "d", ex: "" }]);
+  assert.ok(!PAR_MOT.has("sérendipité"));
+  assert.equal(creerQuestion("xylo", "trou").type, "mot");
+  installerCarnet([]);
+  assert.equal(MOTS.length, 300);
+  p = P.retirerDuCarnet(p, "sérendipité");
+  assert.deepEqual([p.mots, p.carnet], [{}, []]);
+});
+
+test("leçons dans l'ordre, puis plus rien", () => {
+  let p = P.progressionVide();
+  for (let i = 0; i < 20; i++) {
+    assert.equal(P.prochaineLecon(p, 20), i);
+    p = P.terminerLecon(p, i, [], 1);
+  }
+  assert.equal(P.prochaineLecon(p, 20), null);
+});
+
+test("série de jours", () => {
+  const p = { ...P.progressionVide(), jours: [5, 7, 8, 9] };
+  assert.equal(P.serie(p, 9), 3);
+  assert.equal(P.serie(p, 10), 3);
+  assert.equal(P.serie(p, 11), 0);
+});
+
+test("numéro de jour : +1 chaque jour, y compris aux changements d'heure", () => {
+  for (let i = 0; i < 800; i++) {
+    const a = P.numeroJour(new Date(2026, 0, 1 + i, 0, 5));
+    assert.equal(P.numeroJour(new Date(2026, 0, 1 + i, 23, 55)), a);
+    assert.equal(P.numeroJour(new Date(2026, 0, 2 + i, 0, 5)), a + 1);
+  }
+});
+
+test("semaine : du lundi au dimanche", () => {
+  const mardi = P.numeroJour(new Date(2026, 11, 29));
+  const s = P.semaine({ ...P.progressionVide(), jours: [mardi - 1, mardi - 2] }, mardi);
+  assert.deepEqual(s.map((d) => d.aujourdhui), [false, true, false, false, false, false, false]);
+  assert.deepEqual(s.map((d) => d.fait), [true, false, false, false, false, false, false]);
+});
+
+test("leçon interrompue : reprise fidèle, données abîmées ignorées", () => {
+  const mots = LECONS[0].mots.map((m) => m.mot);
+  const quiz = nouvelEtat(quizLecon(mots, new Set(mots)));
+  for (const s of [{ lecon: 3, fiche: 5 }, { lecon: 0, quiz }, { bilan: 11, quiz }]) assert.deepEqual(validerSeance(JSON.parse(JSON.stringify(s))), s);
+  for (const s of [null, {}, { lecon: 60, fiche: 0 }, { lecon: 0, fiche: 6 }, { bilan: 2, fiche: 1 }, { lecon: 0 }, { lecon: 0, quiz: { ...quiz, file: [{ mot: "xyz" }] } }]) assert.equal(validerSeance(s), null);
+});
+
+test("couleurs : textes lisibles en clair et en sombre (contraste d'au moins 4,5)", () => {
+  const css = readFileSync(new URL("../style.css", import.meta.url), "utf8");
+  const lum = (h) => {
+    const [r, g, b] = [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const blocs = css.split("prefers-color-scheme: dark").map((b) => Object.fromEntries([...b.matchAll(/--(\w+): (#\w{6})/g)].map(([, n, v]) => [n, v]).reverse()));
+  for (const b of blocs) for (const texte of ["encre", "gris", "rouge", "juste"]) {
+    const [x, y] = [lum(b[texte]), lum(b.fond)].sort((m, n) => n - m);
+    assert.ok((x + 0.05) / (y + 0.05) >= 4.5, `${texte} ${b[texte]} / ${b.fond}`);
+  }
+});
+
+test("sauvegarde : une copie de l'ancienne version reste lisible", () => {
+  const ancienne = { version: 1, mots: { "étayer": { palier: 2, echeance: 1000 } }, lecons: [0], jours: [990] };
+  const p = P.validerSauvegarde(ancienne, PAR_MOT, 60);
+  assert.deepEqual(p.mots["étayer"], { palier: 2, echeance: 1000, erreurs: 0 });
+  assert.deepEqual([p.journal, p.bilans, p.carnet], [{}, {}, []]);
+});
+
+test("sauvegarde : aller-retour fidèle, fichiers invalides refusés", () => {
+  const p = P.terminerLecon(P.progressionVide(), 0, ["étayer", "réfuter"], 1000);
+  assert.deepEqual(P.validerSauvegarde(JSON.parse(JSON.stringify(p)), PAR_MOT, 20), p);
+  const mauvais = [null, 3, [], {}, { version: 2 }, { ...p, lecons: "x" }, { ...p, mots: { "étayer": { palier: 99, echeance: 1 } } }, { ...p, mots: { "étayer": { palier: 0, echeance: "<b>" } } }];
+  for (const m of mauvais) assert.equal(P.validerSauvegarde(m, PAR_MOT, 20), null);
+});
+
+test("hors ligne : fichiers présents et version à jour (sinon : node outils/version.mjs)", () => {
+  for (const f of fichiersDuCache()) assert.ok(existsSync(new URL(`../${f}`, import.meta.url)), f);
+  assert.equal(versionActuelle(), versionAttendue());
+});
