@@ -181,6 +181,11 @@ button.lien { width: 100%; border: 0; background: none; color: inherit; font: in
 .titre { position: relative; }
 .ajout { position: absolute; right: -0.75rem; top: 1.375rem; }
 
+.reserve button[aria-pressed="true"] { background: var(--encre); color: var(--fond); }
+#sens { margin: 1rem 0 1.25rem; }
+.mesure .empile, .mesure .champs { margin-top: 1rem; }
+.outils { display: flex; }
+
 /* Suivi */
 .mesure { padding: 1.25rem 0 1.75rem; border-top: 1px solid var(--trait); }
 .titre + .mesure { border-color: var(--encre); }
@@ -221,10 +226,14 @@ summary { display: flex; align-items: center; justify-content: space-between; ga
 summary::-webkit-details-marker { display: none; }
 summary b { font: 400 1.25rem/1.3 var(--serif); }
 summary small { color: var(--gris); font-size: 0.9375rem; white-space: nowrap; }
-.lettre details[open] summary { border-color: transparent; }
-.lettre .fiche { padding-bottom: 1.25rem; }
-.lettre .def { margin-top: 0.625rem; padding-top: 0; border: 0; font-size: 1.1875rem; }
-.lettre dl div { grid-template-columns: 1fr; }
+:is(.lettre, .resultats) details[open] summary { border-color: transparent; }
+:is(.lettre, .resultats) .fiche { padding-bottom: 1.25rem; }
+:is(.lettre, .resultats) .def { margin-top: 0.625rem; padding-top: 0; border: 0; font-size: 1.1875rem; }
+:is(.lettre, .resultats) dl div { grid-template-columns: 1fr; }
+.gestes { display: grid; justify-items: start; gap: 0.75rem; margin-top: 1rem; }
+.gestes .lien { width: auto; }
+.resultats { padding-bottom: 1.5rem; }
+.resultats .reserve { margin-top: 0; }
 .alphabet { flex: 1; display: grid; grid-template-columns: repeat(5, 1fr); align-content: space-between; max-height: 24rem; color: var(--trait); font: 400 1.75rem/1.6 var(--serif); }
 
 @media (prefers-reduced-motion: no-preference) {

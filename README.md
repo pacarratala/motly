@@ -5,6 +5,8 @@ Application personnelle pour enrichir son vocabulaire : 12 modules, 60 leçons, 
 - `js/cours/` : le contenu, un fichier par module. `js/mots.js` les assemble. Ajouter un nouveau module à la fin, puis le déclarer dans `js/mots.js` et `sw.js`.
 - `js/progression.js` : calcul des révisions.
 - `js/quiz.js` : fabrication des questions.
+- `js/idees.js` : recherche par idée, du mot banal vers les mots du programme.
+- `js/rappel.js` : rendez-vous quotidien dans l'agenda.
 - `js/app.js` : écrans.
 - `style.css` : habillage façon dictionnaire (papier blanc, encre noire, filets fins, un seul rouge). Couleurs et polices sont définies en tête de fichier.
 

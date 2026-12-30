@@ -3,6 +3,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { LECONS, MODULES, MOTS, PAR_MOT, installerCarnet } from "../js/mots.js";
+import { IDEES, chercherIdee } from "../js/idees.js";
+import { premierRappel, lienGoogleAgenda, fichierAgenda } from "../js/rappel.js";
 import * as P from "../js/progression.js";
 import { creerQuestion, corriger, decouper, quizLecon, quizRevision, categorie, sontProches, nouvelEtat, validerSeance } from "../js/quiz.js";
 import { versionActuelle, versionAttendue, fichiersDuCache } from "../outils/version.mjs";
@@ -199,4 +201,63 @@ test("sauvegarde : aller-retour fidèle, fichiers invalides refusés", () => {
 test("hors ligne : fichiers présents et version à jour (sinon : node outils/version.mjs)", () => {
   for (const f of fichiersDuCache()) assert.ok(existsSync(new URL(`../${f}`, import.meta.url)), f);
   assert.equal(versionActuelle(), versionAttendue());
+});
+
+test("phrases : le mot est retrouvé conjugué ou accordé, sinon la phrase reste intacte", () => {
+  const cas = [
+    ["Il a étayé son avis.", "étayer", "Il a [étayé] son avis."],
+    ["Ces chiffres étayent ma thèse.", "étayer", "Ces chiffres [étayent] ma thèse."],
+    ["Une part prépondérante du budget", "prépondérant", "Une part [prépondérante] du budget"],
+    ["Cela s’est avéré faux.", "s'avérer", "Cela s’est [avéré] faux."],
+    ["Dans la réunion, d’ores et déjà, tout est prêt.", "d'ores et déjà", "Dans la réunion, [d’ores et déjà], tout est prêt."],
+    ["De bon gré, malgré la grève", "gré", "De bon [gré], malgré la grève"],
+    ["À défaut d’accord, on votera.", "à défaut de", "[À défaut d’]accord, on votera."],
+    ["Une cause sous-jacente", "sous-jacent", "Une cause [sous-jacente]"],
+    ["Un mot (rare", "mot (rare", "Un [mot (rare]"],
+    ["Rien à voir ici.", "étayer", "Rien à voir ici."],
+  ];
+  for (const [saisie, mot, attendu] of cas) assert.equal(P.reperer(saisie, mot), attendu);
+  // Les exemples du programme servent de banc d'essai : aucun mauvais repérage.
+  let ok = 0;
+  for (const m of MOTS) for (const ex of [m.ex, m.ex2]) {
+    const r = P.reperer(P.sansCrochets(ex), m.mot);
+    if (r.includes("[")) { ok++; assert.equal(r, ex.normalize("NFC")); }
+  }
+  assert.ok(ok >= 570, `${ok} exemples reconnus sur 600`);
+});
+
+test("phrases : gardées, relues, utilisées en révision et effacées", () => {
+  const mots = LECONS[0].mots.map((m) => m.mot);
+  let p = P.terminerLecon(P.progressionVide(), 0, mots, 1000);
+  p = P.noterPhrase(p, "étayer", "J'ai <i>étayé</i> mon avis [avec] des faits.");
+  assert.equal(p.phrases["étayer"], "J'ai i [étayé] /i mon avis avec des faits.");
+  assert.deepEqual(P.validerSauvegarde(JSON.parse(JSON.stringify(p)), PAR_MOT, 60), p);
+  const q = creerQuestion("étayer", "trou", new Set(), Math.random, true, p.phrases["étayer"]);
+  assert.deepEqual([q.type, q.phrase, q.choix.length, q.choix.includes("étayer")], ["trou", p.phrases["étayer"], 4, true]);
+  assert.equal(creerQuestion("étayer", "trou", new Set(), Math.random, true, "Sans le mot").phrase, undefined);
+  p.mots["étayer"].palier = 4;
+  assert.equal(quizRevision(["étayer"], p, new Set())[0].phrase, p.phrases["étayer"]);
+  assert.deepEqual(P.noterPhrase(p, "étayer", " ").phrases, {});
+});
+
+test("recherche par idée : mots connus, résultats pertinents", () => {
+  for (const { banals, precis } of IDEES) {
+    for (const mot of precis) assert.ok(PAR_MOT.has(mot), mot);
+    for (const b of banals) assert.ok(precis.every((mot) => chercherIdee(b, 99).some((m) => m.mot === mot)), b);
+  }
+  assert.equal(chercherIdee("dire")[0].mot, "énoncer");
+  assert.equal(chercherIdee("PROBLEMES")[0].mot, "écueil");
+  assert.equal(chercherIdee("etayer")[0].mot, "étayer");
+  assert.deepEqual([chercherIdee(""), chercherIdee("d"), chercherIdee("zzzz")], [[], [], []]);
+});
+
+test("rappel : premier rendez-vous à venir, répété chaque jour", () => {
+  const midi = new Date(2026, 11, 31, 12, 0);
+  assert.equal(premierRappel("08:00", midi).getTime(), new Date(2027, 0, 1, 8, 0).getTime());
+  assert.equal(premierRappel("18:30", midi).getTime(), new Date(2026, 11, 31, 18, 30).getTime());
+  const u = new URL(lienGoogleAgenda("23:55", "https://x/", midi, "Europe/Paris"));
+  assert.deepEqual([u.searchParams.get("dates"), u.searchParams.get("recur")], ["20261231T235500/20270101T000500", "RRULE:FREQ=DAILY"]);
+  const ics = fichierAgenda("08:00", "https://pacarratala.github.io/motly/", midi);
+  for (const l of ["DTSTART:20270101T080000", "RRULE:FREQ=DAILY", "TRIGGER:PT0M"]) assert.ok(ics.includes(`\r\n${l}\r\n`), l);
+  assert.ok(ics.split("\r\n").every((l) => Buffer.byteLength(l) <= 75));
 });

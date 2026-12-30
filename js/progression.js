@@ -15,8 +15,9 @@ export function numeroJour(date = new Date()) {
 // journal  : activité par jour { r: réponses, j: justes, l: leçons }
 // bilans   : dernier bilan de chaque module { jour, justes, total }
 // carnet   : mots ajoutés par l'utilisateur
+// phrases  : phrase écrite par l'utilisateur pour chaque mot, le mot reconnu entre crochets
 export function progressionVide() {
-  return { version: 1, mots: {}, lecons: [], jours: [], derniereLecon: null, journal: {}, bilans: {}, carnet: [] };
+  return { version: 1, mots: {}, lecons: [], jours: [], derniereLecon: null, journal: {}, bilans: {}, carnet: [], phrases: {} };
 }
 
 function noterActivite(p, jour, { r = 0, j = 0, l = 0 }) {
@@ -100,7 +101,45 @@ export function ajouterAuCarnet(p, saisie, jour) {
 export function retirerDuCarnet(p, mot) {
   if (!p.carnet.some((c) => c.mot === mot)) return p;
   const { [mot]: _, ...mots } = p.mots;
-  return { ...p, mots, carnet: p.carnet.filter((c) => c.mot !== mot) };
+  const { [mot]: __, ...phrases } = p.phrases;
+  return { ...p, mots, phrases, carnet: p.carnet.filter((c) => c.mot !== mot) };
+}
+
+// ---------- Phrases personnelles ----------
+
+// Même longueur que l'original, pour que les positions correspondent.
+const aplatir = (s) => [...s.normalize("NFC")].map((c) => (c === "’" ? "'" : c.normalize("NFD")[0].toLowerCase())).join("");
+const litteral = (s) => s.replace(/[.*+?^${}()|\\]/g, "\\$&"); // un mot du carnet peut contenir un point ou une parenthèse
+
+// Met le mot entre crochets dans la phrase, même conjugué ou accordé : « Il a [étayé] son avis ».
+// Sans correspondance sûre, la phrase est rendue telle quelle.
+export function reperer(phrase, mot) {
+  const texte = phrase.normalize("NFC");
+  const plat = aplatir(texte);
+  const cible = aplatir(mot).replace(/^s'/, "");
+  const entourer = (i, n) => `${texte.slice(0, i)}[${texte.slice(i, i + n)}]${texte.slice(i + n)}`;
+  if (/[ -]/.test(cible)) {
+    // « à défaut de » devient aussi « à défaut d' » ou « à défaut du ».
+    const fin = cible.endsWith(" de") ? "(?:'|(?:e|u|es)(?!\\p{L}))" : "(?:e|s|es)?(?!\\p{L})";
+    const t = new RegExp(`(?<!\\p{L})${litteral(cible.replace(/ de$/, " d"))}${fin}`, "u").exec(plat);
+    return t ? entourer(t.index, t[0].length) : texte;
+  }
+  const debut = cible.slice(0, Math.max(4, cible.length - 3));
+  for (const { 0: forme, index } of plat.matchAll(/[\p{L}-]+/gu)) {
+    const proche = cible.length <= 4 ? new RegExp(`^${litteral(cible)}(e|s|es)?$`).test(forme)
+      : forme.startsWith(debut) && forme.length <= cible.length + 5;
+    if (proche) return entourer(index, forme.length);
+  }
+  return texte;
+}
+
+export const sansCrochets = (s) => s.replace(/[[\]]/g, "");
+
+// Une phrase vide efface la précédente.
+export function noterPhrase(p, mot, saisie) {
+  const { [mot]: _, ...phrases } = p.phrases;
+  const texte = nettoyer(saisie, 240);
+  return { ...p, phrases: texte ? { ...phrases, [mot]: reperer(texte, mot) } : phrases };
 }
 
 // ---------- Suivi ----------
@@ -200,6 +239,11 @@ export function validerSauvegarde(brut, motsConnus, totalLecons) {
   for (const [m, b] of Object.entries(brut.bilans ?? {})) {
     if (/^\d+$/.test(m) && b && [b.jour, b.justes, b.total].every(entier)) bilans[m] = { jour: b.jour, justes: b.justes, total: b.total };
   }
+  const phrases = {};
+  for (const [mot, texte] of Object.entries(brut.phrases ?? {})) {
+    const t = mots[mot] && typeof texte === "string" && nettoyer(sansCrochets(texte), 240);
+    if (t) phrases[mot] = reperer(t, mot);
+  }
   return {
     version: 1,
     mots,
@@ -209,5 +253,6 @@ export function validerSauvegarde(brut, motsConnus, totalLecons) {
     journal,
     bilans,
     carnet: carnet.filter((c) => mots[c.mot]),
+    phrases,
   };
 }

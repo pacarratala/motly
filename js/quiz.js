@@ -32,8 +32,10 @@ export const exemple = (m, second) => (second && m.ex2) || m.ex || "";
 
 // `vus` : mots déjà rencontrés, proposés en priorité pour que la bonne réponse
 // ne se devine pas parce que c'est la seule familière.
-export function creerQuestion(mot, type, vus = new Set(), hasard = Math.random, second = false) {
+export function creerQuestion(mot, type, vus = new Set(), hasard = Math.random, second = false, phrase = null) {
   const m = PAR_MOT.get(mot);
+  // `phrase` : la phrase de l'utilisateur remplace l'exemple si le mot y a été reconnu.
+  if (type === "trou" && phrase?.includes("[")) return { ...creerQuestion(mot, "sens", vus, hasard), type, phrase };
   if (type === "trou" && !exemple(m, second).includes("[")) type = "mot"; // mot du carnet sans exemple exploitable
   if (type === "ecrire") return { mot, type, second, choix: [] };
   const possibles = MOTS.filter((c) => c.mot !== mot && !sontProches(c, m)
@@ -60,7 +62,7 @@ export function quizLecon(mots, vus, hasard = Math.random) {
 export function quizRevision(mots, progression, vus, hasard = Math.random) {
   return melanger(mots, hasard).map((m) => {
     const { palier } = progression.mots[m];
-    return creerQuestion(m, TYPE_PAR_PALIER[palier], vus, hasard, palier >= 4);
+    return creerQuestion(m, TYPE_PAR_PALIER[palier], vus, hasard, palier >= 4, palier >= 4 ? progression.phrases?.[m] : null);
   });
 }
 

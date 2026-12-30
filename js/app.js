@@ -1,5 +1,7 @@
 import { LECONS, MODULES, MOTS, PAR_MOT, TOTAL, installerCarnet, leconsDuModule } from "./mots.js";
 import * as P from "./progression.js";
+import { IDEES, chercherIdee } from "./idees.js";
+import { fichierAgenda, lienGoogleAgenda } from "./rappel.js";
 import { quizLecon, quizRevision, quizMixte, creerQuestion, nouvelEtat, validerSeance, exemple, corriger, decouper, melanger } from "./quiz.js";
 
 // Premier nom de l'application. À ne pas changer : la progression enregistrée serait perdue.
@@ -97,6 +99,7 @@ const details = (m, complet = false) => `
   ${m.ex ? `<p class="exemple">${phrase(m.ex)}</p>` : ""}
   ${complet && m.ex2 ? `<p class="exemple">${phrase(m.ex2)}</p>` : ""}
   <dl>
+    ${complet && progression.phrases[m.mot] ? ligne("Ta phrase", `<span class="exemple">${phrase(progression.phrases[m.mot])}</span>`) : ""}
     ${ligne("On dit", m.avec)}
     ${ligne("Synonymes", m.syn)}
     ${ligne("Contraire", m.ant)}
@@ -191,7 +194,8 @@ function accueil() {
   afficher(`
     <header class="tete">
       <p class="date">${date}</p>
-      <a class="rond" href="#/reglages" aria-label="Sauvegarde et réglages">${icone("reglages")}</a>
+      <span class="outils"><a class="rond" href="#/chercher" aria-label="Trouver le mot juste">${icone("loupe")}</a>
+      <a class="rond" href="#/reglages" aria-label="Rappel et sauvegarde">${icone("reglages")}</a></span>
     </header>
     <div class="semaine">
       <ol role="img" aria-label="${pluriel(faits, "jour")} d'activité cette semaine">${jours.map((d, i) =>
@@ -329,7 +333,7 @@ function lecon(index) {
     surFin: (e) => situation(index, () => {
       enregistrer(P.terminerLecon(progression, index, cles, jour()));
       oublierSeance();
-      bilan(e, cles, "Leçon terminée", "Rendez-vous demain pour une première révision.");
+      ecrirePhrase(cles, "#/", () => bilan(e, cles, "Leçon terminée", "Rendez-vous demain pour une première révision."));
     }),
   });
   if (reprise?.quiz) return quiz(reprise.quiz);
@@ -386,6 +390,71 @@ function situation(index, surFin) {
     vue.querySelector("#suite")?.addEventListener("click", surFin);
   };
   dessiner();
+}
+
+// ---------- À toi d'écrire ----------
+
+// Employer un mot soi-même le fixe mieux que le reconnaître. Toujours facultatif.
+function ecrirePhrase(cles, fermer, surFin) {
+  const seul = cles.length === 1;
+  const brouillons = Object.fromEntries(cles.map((c) => [c, P.sansCrochets(progression.phrases[c] ?? "")]));
+  let choisi = cles[0];
+  afficher(`
+    <header class="barre"><a class="rond" href="${fermer}" aria-label="Fermer">${icone("fermer")}</a></header>
+    <header class="titre"><h1 tabindex="-1">À toi d'écrire</h1>
+      <p>${seul ? "Place ce mot" : "Choisis un mot et place-le"} dans une phrase tirée de ton travail ou de ton quotidien. Tu la retrouveras en révision.</p></header>
+    <div class="reserve" role="group" aria-label="Mot à employer">${cles.map((c) => `<button data-choix="${echapper(c)}">${echapper(c)}</button>`).join("")}</div>
+    <p class="calme" id="sens"></p>
+    <form class="champs">
+      <label>Ta phrase<textarea id="phrase" rows="3" maxlength="240" enterkeyhint="done"></textarea></label>
+      <p class="calme" id="note" role="status"></p>
+      <button class="bouton" id="garder">Garder ma phrase</button>
+      <button type="button" class="lien" id="copier">Copier pour la faire relire</button>
+      ${seul ? "" : '<button type="button" class="lien" id="passer">Passer</button>'}
+    </form>`, { genre: "page" });
+  const champ = document.getElementById("phrase");
+  const note = document.getElementById("note");
+  const garder = document.getElementById("garder");
+  const copier = document.getElementById("copier");
+  const actualiser = () => {
+    const texte = P.nettoyer(champ.value, 240);
+    const existe = !!progression.phrases[choisi];
+    brouillons[choisi] = champ.value;
+    copier.hidden = !texte;
+    garder.disabled = !texte && !existe;
+    garder.textContent = !texte && existe ? "Retirer ma phrase" : "Garder ma phrase";
+    note.textContent = texte.length > 10 && !P.reperer(texte, choisi).includes("[") ? typo(`Je ne retrouve pas « ${choisi} » dans ta phrase. Tu peux la garder quand même.`) : "";
+  };
+  const choisir = (c) => {
+    choisi = c;
+    vue.querySelectorAll("[data-choix]").forEach((b) => b.setAttribute("aria-pressed", b.dataset.choix === c));
+    document.getElementById("sens").textContent = typo(PAR_MOT.get(c).def);
+    champ.value = brouillons[c];
+    actualiser();
+  };
+  vue.querySelectorAll("[data-choix]").forEach((b) => b.addEventListener("click", () => choisir(b.dataset.choix)));
+  champ.addEventListener("input", actualiser);
+  // La touche « Terminé » du clavier garde la phrase : elle tient sur une ligne.
+  champ.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); if (!garder.disabled) garder.click(); } });
+  copier.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(`Corrige cette phrase si besoin, et dis-moi si « ${choisi} » y est bien employé : ${P.nettoyer(champ.value, 240)}`);
+      note.textContent = typo("Copié. Colle le message à une personne de confiance ou à un assistant comme Claude.");
+    } catch { note.textContent = "La copie n'a pas fonctionné. Sélectionne ta phrase à la main."; }
+  });
+  vue.querySelector(".champs").addEventListener("submit", (e) => {
+    e.preventDefault();
+    enregistrer(P.noterPhrase(progression, choisi, champ.value));
+    surFin(choisi);
+  });
+  vue.querySelector("#passer")?.addEventListener("click", () => surFin(null));
+  choisir(choisi);
+}
+
+function phraseDuMot(i) {
+  const m = MOTS[i];
+  if (!m || !progression.mots[m.mot]) return aller("#/mots");
+  ecrirePhrase([m.mot], "#/mots", (mot) => { aOuvrir = mot; aller("#/mots"); });
 }
 
 // ---------- Révision, bilan de module, entraînement ----------
@@ -447,7 +516,7 @@ function jouer(etat, vus, { surEtape = () => {}, surReponse = () => {}, surFin }
     surEtape(etat);
     const q = etat.file.shift();
     const m = PAR_MOT.get(q.mot);
-    const ex = exemple(m, q.second);
+    const ex = q.phrase ?? exemple(m, q.second);
     const enonce = {
       sens: `<div class="carton"><p class="mot" style="--n:${m.mot.length}">${m.mot}</p><p class="nature">${nature(m)}${ecouter(m)}</p></div>`,
       mot: `<p class="enonce">${m.def}</p>`,
@@ -494,7 +563,7 @@ function jouer(etat, vus, { surEtape = () => {}, surReponse = () => {}, surFin }
       vue.querySelector("progress").value = etat.reussies;
       if (q.type === "trou") vue.querySelector(".enonce").innerHTML = typo(phrase(ex));
 
-      const rappel = q.type === "trou" ? m.def : phrase(m.ex || m.def);
+      const rappel = q.type === "trou" ? m.def : phrase(progression.phrases[q.mot] ?? (m.ex || m.def));
       const zone = document.getElementById("verdict");
       zone.className = juste ? "juste" : "faux";
       zone.innerHTML = typo(`
@@ -546,6 +615,15 @@ function bilan(etat, cles, titre, message) {
 
 // ---------- Mon dictionnaire ----------
 
+let aOuvrir = null; // mot à montrer déplié en revenant au dictionnaire
+let aChercher = ""; // recherche transmise du dictionnaire aux 300 mots
+
+const entree = (m, mention, plus = "") => `
+      <details data-cle="${echapper(sansAccent(`${m.mot} ${m.def} ${m.syn.join(" ")}`))}" data-mot="${echapper(m.mot)}">
+        <summary><b>${m.mot}</b><small>${mention}</small></summary>
+        <div class="fiche"><p class="nature">${nature(m)}${ecouter(m)}</p>${details(m, true)}${plus}</div>
+      </details>`;
+
 function mesMots() {
   const vus = MOTS.filter((m) => progression.mots[m.mot]).sort((a, b) => a.mot.localeCompare(b.mot, "fr"));
   const acquis = vus.filter((m) => progression.mots[m.mot].palier >= P.PALIER_ACQUIS).length;
@@ -569,12 +647,10 @@ function mesMots() {
       <p>${pluriel(vus.length, "mot")}${acquis ? `, dont ${pluriel(acquis, "acquis", "acquis")}` : ""}</p>
       <a class="rond ajout" href="#/ajouter" aria-label="Ajouter un mot">${icone("plus")}</a></header>
     <label class="recherche">${icone("loupe")}<input type="search" id="filtre" placeholder="Chercher un mot ou un sens" aria-label="Chercher un mot ou un sens" autocomplete="off" enterkeyhint="search"></label>
-    ${lettres.map((l) => `<section class="lettre"><h2>${l.toUpperCase()}</h2><div>${vus.filter((m) => initiale(m) === l).map((m) => `
-      <details data-cle="${echapper(sansAccent(`${m.mot} ${m.def} ${m.syn.join(" ")}`))}">
-        <summary><b>${m.mot}</b><small>${etat(m)}</small></summary>
-        <div class="fiche"><p class="nature">${nature(m)}${ecouter(m)}</p>${details(m, true)}${m.perso ? `<button class="lien" data-retirer="${echapper(m.mot)}">Retirer de mon dictionnaire</button>` : ""}</div>
-      </details>`).join("")}</div></section>`).join("")}
-    <p class="calme" id="aucun" hidden>Aucun de tes mots ne correspond.</p>`, { genre: "page", onglet: "#/mots" });
+    ${lettres.map((l) => `<section class="lettre"><h2>${l.toUpperCase()}</h2><div>${vus.filter((m) => initiale(m) === l).map((m) => entree(m, etat(m), `<div class="gestes">
+        <a class="lien" href="#/phrase/${MOTS.indexOf(m)}">${progression.phrases[m.mot] ? "Modifier ma phrase" : "Écrire ma phrase"}</a>
+        ${m.perso ? `<button class="lien" data-retirer="${echapper(m.mot)}">Retirer de mon dictionnaire</button>` : ""}</div>`)).join("")}</div></section>`).join("")}
+    <p class="calme" id="ailleurs"><a class="lien" href="#/chercher">Chercher dans les ${TOTAL} mots</a></p>`, { genre: "page", onglet: "#/mots" });
   vue.querySelectorAll("[data-retirer]").forEach((b) => b.addEventListener("click", () => {
     if (!confirm(`Retirer « ${b.dataset.retirer} » et son suivi ?`)) return;
     enregistrer(P.retirerDuCarnet(progression, b.dataset.retirer));
@@ -586,8 +662,40 @@ function mesMots() {
     let n = 0;
     vue.querySelectorAll("details").forEach((d) => { d.hidden = !d.dataset.cle.includes(t); if (!d.hidden) n++; });
     vue.querySelectorAll(".lettre").forEach((s) => { s.hidden = !s.querySelector("details:not([hidden])"); });
-    document.getElementById("aucun").hidden = n > 0;
+    aChercher = e.target.value.trim();
+    document.querySelector("#ailleurs a").textContent = `${n ? "" : "Aucun de tes mots ne correspond. "}Chercher dans les ${TOTAL} mots`;
   });
+  aChercher = "";
+  const cible = aOuvrir && [...vue.querySelectorAll("details")].find((d) => d.dataset.mot === aOuvrir);
+  aOuvrir = null;
+  if (cible) { cible.open = true; cible.querySelector("summary").scrollIntoView({ block: "start" }); }
+}
+
+// ---------- Trouver le mot juste ----------
+
+// On part d'un mot banal, « dire » ou « problème », pour trouver plus précis pendant qu'on écrit.
+function chercher() {
+  afficher(`
+    <header class="barre"><a class="rond" href="#/" aria-label="Retour à l'accueil">${icone("retour")}</a></header>
+    <header class="titre"><h1 tabindex="-1">Trouver le mot juste</h1>
+      <p>Tape un mot ordinaire, Motly te propose plus précis.</p></header>
+    <label class="recherche">${icone("loupe")}<input type="search" id="idee" placeholder="dire, problème, important…" aria-label="Mot ordinaire à remplacer" autocomplete="off" autocapitalize="off" enterkeyhint="search"></label>
+    <div id="resultats" class="resultats" aria-live="polite"></div>`, { genre: "page" });
+  const champ = document.getElementById("idee");
+  const zone = document.getElementById("resultats");
+  const montrer = () => {
+    const t = champ.value.trim();
+    const mots = chercherIdee(t);
+    zone.innerHTML = typo(t.length < 2
+      ? `<div class="reserve" role="group" aria-label="Idées de recherche">${IDEES.slice(0, 24).map((x) => `<button data-idee="${echapper(x.banals[0])}">${x.banals[0]}</button>`).join("")}</div>`
+      : mots.map((m) => entree(m, progression.mots[m.mot] ? "<i>déjà vu</i>" : `<i>leçon ${m.lecon + 1}</i>`)).join("")
+        || '<p class="calme">Rien pour ce mot. Essaie un synonyme plus simple.</p>');
+    zone.querySelectorAll("[data-idee]").forEach((b) => b.addEventListener("click", () => { champ.value = b.dataset.idee; montrer(); window.scrollTo(0, 0); }));
+  };
+  champ.addEventListener("input", montrer);
+  champ.value = aChercher;
+  aChercher = "";
+  montrer();
 }
 
 // Les mots croisés dans la vie rejoignent les mêmes révisions que ceux du programme.
@@ -682,20 +790,42 @@ function suivi() {
 function reglages() {
   afficher(`
     <header class="barre"><a class="rond" href="#/" aria-label="Retour à l'accueil">${icone("retour")}</a></header>
-    <header class="titre"><h1 tabindex="-1">Sauvegarde</h1>
-      <p>Ta progression n'existe que sur ce téléphone. Garde une copie de temps en temps, et avant de changer d'appareil.</p></header>
+    <header class="titre"><h1 tabindex="-1">Réglages</h1></header>
+    <section class="mesure"><h2>Rappel quotidien</h2>
+      <p>Motly ajoute un rendez-vous de dix minutes, répété chaque jour, dans l'agenda de ton téléphone.</p>
+      <div class="champs"><label>Heure du rappel<input type="time" id="heure" value="08:00" required></label></div>
+      <div class="empile"><button class="bouton" id="google">Ajouter à Google Agenda</button>
+        <button class="lien" id="ics">Utiliser un autre agenda</button></div>
+      <p id="message-rappel" role="status"></p></section>
+    <section class="mesure"><h2>Sauvegarde</h2>
+      <p>Ta progression n'existe que sur ce téléphone. Garde une copie de temps en temps, et avant de changer d'appareil.</p>
     <div class="empile">
       <button class="bouton" id="exporter">Télécharger une copie</button>
       <label class="bouton second">Restaurer une copie<input type="file" id="importer" accept=".json,application/json"></label>
     </div>
-    <p class="calme" id="message" role="status">Restaurer remplace la progression actuelle par celle du fichier.</p>`, { genre: "page" });
+    <p class="calme" id="message" role="status">Restaurer remplace la progression actuelle par celle du fichier.</p></section>`, { genre: "page" });
+
+  const telecharger = (contenu, type, nom) => {
+    const url = URL.createObjectURL(new Blob([contenu], { type }));
+    Object.assign(document.createElement("a"), { href: url, download: nom }).click();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  };
+  const heure = () => document.getElementById("heure").value || "08:00";
+  const adresseMotly = location.origin + location.pathname;
+  const messageRappel = document.getElementById("message-rappel");
+  vue.querySelector("#google").addEventListener("click", () => {
+    window.open(lienGoogleAgenda(heure(), adresseMotly), "_blank", "noopener");
+    messageRappel.textContent = "Avant d'enregistrer, vérifie la répétition chaque jour et mets la notification à 0 minute, sinon elle sonne en avance.";
+  });
+  vue.querySelector("#ics").addEventListener("click", () => {
+    telecharger(fichierAgenda(heure(), adresseMotly), "text/calendar", "motly-rappel.ics");
+    messageRappel.textContent = "Ouvre le fichier téléchargé pour ajouter le rappel à ton agenda.";
+  });
 
   vue.querySelector("#exporter").addEventListener("click", () => {
-    const url = URL.createObjectURL(new Blob([JSON.stringify(progression, null, 2)], { type: "application/json" }));
     const d = new Date();
     const date = [d.getFullYear(), d.getMonth() + 1, d.getDate()].map((n) => String(n).padStart(2, "0")).join("-");
-    Object.assign(document.createElement("a"), { href: url, download: `motly-${date}.json` }).click();
-    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    telecharger(JSON.stringify(progression, null, 2), "application/json", `motly-${date}.json`);
   });
 
   document.getElementById("importer").addEventListener("change", async (e) => {
@@ -718,7 +848,7 @@ function reglages() {
 // ---------- Navigation ----------
 // Chaque écran a son adresse, pour que le bouton retour d'Android ramène à l'accueil.
 
-const ROUTES = { "": accueil, lecon, relire, revision, lecons: sommaire, mots: mesMots, ajouter, suivi, bilan: bilanDeModule, entrainement, reglages };
+const ROUTES = { "": accueil, lecon, relire, revision, lecons: sommaire, mots: mesMots, phrase: phraseDuMot, chercher, ajouter, suivi, bilan: bilanDeModule, entrainement, reglages };
 const adresse = () => {
   const [, nom = "", numero] = location.hash.split("/");
   return { ecran: Object.hasOwn(ROUTES, nom) ? nom : "", numero: Number.parseInt(numero, 10) };
