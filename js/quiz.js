@@ -1,5 +1,6 @@
 // Fabrication des questions. Fonctions pures, le hasard est injectable pour les tests.
 import { LECONS, MODULES, MOTS, PAR_MOT } from "./mots.js";
+import { accorder, formesAttendues, seLitApres } from "./formes.js";
 
 // Du plus facile au plus exigeant : reconnaître le sens, retrouver le mot,
 // le placer dans une phrase, l'écrire de mémoire.
@@ -34,20 +35,42 @@ export const exemple = (m, second) => (second && m.ex2) || m.ex || "";
 // ne se devine pas parce que c'est la seule familière.
 export function creerQuestion(mot, type, vus = new Set(), hasard = Math.random, second = false, phrase = null) {
   const m = PAR_MOT.get(mot);
-  // `phrase` : la phrase de l'utilisateur remplace l'exemple si le mot y a été reconnu.
-  if (type === "trou" && phrase?.includes("[")) return { ...creerQuestion(mot, "sens", vus, hasard), type, phrase };
-  if (type === "trou" && !exemple(m, second).includes("[")) type = "mot"; // mot du carnet sans exemple exploitable
+  let possibles = MOTS.filter((c) => c.mot !== mot && categorie(c) === categorie(m) && !sontProches(c, m));
+  if (type === "trou") {
+    // `phrase` : la phrase de l'utilisateur remplace l'exemple si le mot y a été reconnu.
+    const texte = phrase ?? exemple(m, second);
+    possibles = leurresAccordes(m, texte, possibles);
+    if (!possibles) return creerQuestion(mot, phrase ? type : "mot", vus, hasard, second);
+  }
   if (type === "ecrire") return { mot, type, second, choix: [] };
-  const possibles = MOTS.filter((c) => c.mot !== mot && !sontProches(c, m)
-    // Dans une phrase à trou, deux mots du même thème pourraient convenir.
-    && (type !== "trou" || c.lecon === undefined || c.lecon !== m.lecon));
   const leurres = possibles
-    .filter((c) => categorie(c) === categorie(m))
     .map((c) => ({ c, rang: hasard() + (vus.has(c.mot) ? 0 : 0.6) }))
     .sort((a, b) => a.rang - b.rang)
     .slice(0, 3)
     .map(({ c }) => c);
-  return { mot, type, second, choix: melanger([m, ...leurres], hasard).map((c) => c.mot) };
+  return { mot, type, second, choix: melanger([m, ...leurres], hasard).map((c) => c.mot), ...(type === "trou" && phrase && { phrase }) };
+}
+
+// Les mots qui, une fois accordés, se lisent correctement à la place du blanc. Null si la forme n'est pas reconnue.
+function leurresAccordes(m, texte, mots) {
+  const cles = formesAttendues(m, texte);
+  if (!cles.length) return null;
+  const candidats = mots.filter((c) => !c.perso && !c.mot.startsWith("s'")
+    // Deux mots du même thème pourraient convenir.
+    && c.lecon !== m.lecon);
+  // Si trop peu de mots conviennent à toutes les lectures de la phrase, on s'en tient à la plus probable.
+  const accordes = [cles, cles.slice(0, 1)].map((k) => candidats.filter((c) => accorder(c, k))).find((l) => l.length >= 3);
+  if (!accordes) return null;
+  const lisibles = accordes.filter((c) => seLitApres(texte, accorder(c, cles.slice(0, 1)), /(^|\.)f/.test(cles[0])));
+  return lisibles.length >= 3 ? lisibles : accordes;
+}
+
+// Les réponses telles qu'on les lit : accordées à la phrase s'il y en a une.
+export function libelles(q) {
+  if (q.type !== "trou") return q.choix;
+  const m = PAR_MOT.get(q.mot);
+  const cles = formesAttendues(m, q.phrase ?? exemple(m, q.second)).slice(0, 1);
+  return q.choix.map((c) => accorder(PAR_MOT.get(c), cles) ?? c);
 }
 
 // Quiz de leçon : le sens de chaque mot, puis chaque mot dans une phrase encore jamais lue.

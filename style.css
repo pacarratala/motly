@@ -130,6 +130,7 @@ progress::-moz-progress-bar { background: var(--encre); }
 #verdict.juste h2 { color: var(--juste); }
 #verdict.faux .icone { color: var(--rouge); }
 #verdict .exemple { margin-top: 0.625rem; }
+#verdict .exemple b { font-style: normal; font-weight: 600; }
 #verdict .bouton { margin-top: 1.125rem; }
 
 /* Leçons : la table des matières */

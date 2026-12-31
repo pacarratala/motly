@@ -8,7 +8,8 @@ import * as A from "../js/atelier.js";
 import * as R from "../js/relier.js";
 import { premierRappel, lienGoogleAgenda, fichierAgenda } from "../js/rappel.js";
 import * as P from "../js/progression.js";
-import { creerQuestion, corriger, decouper, quizLecon, quizRevision, categorie, sontProches, nouvelEtat, validerSeance } from "../js/quiz.js";
+import { accorder, formes, formesAttendues } from "../js/formes.js";
+import { creerQuestion, libelles, corriger, decouper, quizLecon, quizRevision, categorie, sontProches, nouvelEtat, validerSeance } from "../js/quiz.js";
 import { versionActuelle, versionAttendue, fichiersDuCache } from "../outils/version.mjs";
 
 const simple = (s) => s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().replace(/^s'/, "");
@@ -55,6 +56,44 @@ test("questions : 4 choix distincts, la bonne réponse, aucun synonyme parmi les
       if (type === "trou") assert.notEqual(PAR_MOT.get(c).lecon, m.lecon);
     }
   }
+});
+
+test("phrase à trou : toutes les réponses ont la forme attendue", () => {
+  for (const m of MOTS) for (const second of [false, true]) {
+    const ex = second ? m.ex2 : m.ex;
+    const cles = formesAttendues(m, ex);
+    assert.ok(cles.length, `forme non reconnue : ${ex}`);
+    const q = creerQuestion(m.mot, "trou", new Set(), Math.random, second);
+    assert.equal(q.type, "trou", m.mot);
+    const lus = libelles(q);
+    assert.equal(new Set(lus).size, 4, m.mot);
+    // La bonne réponse est exactement ce que dit la phrase, et les autres sont à la même forme.
+    assert.equal(lus[q.choix.indexOf(m.mot)], crochets(ex)[0].toLowerCase().replace(/’/g, "'"), ex);
+    q.choix.forEach((c, i) => assert.equal(lus[i], accorder(PAR_MOT.get(c), cles.slice(0, 1)), `${ex} / ${c}`));
+  }
+});
+
+test("accords : cas particuliers", () => {
+  const f = (mot, cle) => formes(PAR_MOT.get(mot))[cle];
+  assert.deepEqual(["étayer", "tempérer", "marteler", "alléguer", "perpétrer", "requérir"].map((v) => f(v, "pr.3s")), ["étaie", "tempère", "martèle", "allègue", "perpètre", "requiert"]);
+  assert.deepEqual([f("proroger", "pr.1p"), f("amorcer", "im.3s"), f("amorcer", "im.1p"), f("déroger", "ppr")], ["prorogeons", "amorçait", "amorcions", "dérogeant"]);
+  assert.deepEqual([f("impartial", "mp"), f("enjeu", "mp"), f("concis", "mp"), f("caduc", "fs")], ["impartiaux", "enjeux", "concis", "caduque"]);
+  assert.deepEqual([f("stagner", "pp.fs"), f("probité", "fp"), f("lacune", "mp")], [undefined, undefined, undefined]);
+  const cles = (mot, phrase) => formesAttendues(PAR_MOT.get(mot), phrase);
+  assert.deepEqual(cles("enfreindre", "Il a [enfreint] la loi."), ["pp.ms"]);
+  assert.deepEqual(cles("enfreindre", "Quiconque [enfreint] la loi"), ["pr.3s"]);
+  assert.deepEqual(cles("abroger", "Le texte a été [abrogé]."), ["passif"]);
+  assert.deepEqual(cles("étayer", "Ces chiffres [étayaient] ma thèse."), ["im.3p"]);
+  // Élision : pas de « l'postulat » ni de « le essor ».
+  for (let i = 0; i < 40; i++) {
+    for (const x of libelles(creerQuestion("essor", "trou", new Set(), Math.random, false, "On salue l'[essor] du vélo."))) assert.match(x, /^[aeiouéèêhœ]/);
+    for (const x of libelles(creerQuestion("postulat", "trou", new Set(), Math.random, false, "On part du [postulat] inverse."))) assert.match(x, /^[^aeiouéèêœ]/);
+  }
+  const q = creerQuestion("à défaut de", "trou", new Set(), Math.random, false, "[À défaut d’]accord, on votera.");
+  assert.ok(libelles(q).includes("à défaut d'") && !libelles(q).some((x) => x.endsWith(" de")));
+  // Forme inconnue dans une phrase personnelle : on revient à l'exemple de la fiche.
+  const r = creerQuestion("étayer", "trou", new Set(), Math.random, true, "Il [étayassait] son avis.");
+  assert.deepEqual([r.type, r.phrase, libelles(r).includes("étayer")], ["trou", undefined, true]);
 });
 
 test("quiz de leçon : chaque mot deux fois, la phrase à trou n'est pas celle de la fiche", () => {

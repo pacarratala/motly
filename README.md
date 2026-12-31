@@ -5,6 +5,7 @@ Application personnelle pour enrichir son vocabulaire : 12 modules, 60 leçons, 
 - `js/cours/` : le contenu, un fichier par module. `js/mots.js` les assemble. Ajouter un nouveau module à la fin, puis le déclarer dans `js/mots.js` et `sw.js`.
 - `js/progression.js` : calcul des révisions.
 - `js/quiz.js` : fabrication des questions.
+- `js/formes.js` : accords et conjugaisons, pour que les réponses d'une phrase à trou aient la forme attendue. Un nouveau verbe du 3e groupe s'ajoute à `IRREGULIERS`.
 - `js/idees.js` : recherche par idée, du mot banal vers les mots du programme.
 - `js/atelier.js` : « Développer une idée » (sujets, étapes, formules, relances).
 - `js/relier.js` : « Relier » (enchaînements logiques, raisonnements à remettre dans l'ordre).

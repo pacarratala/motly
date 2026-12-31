@@ -4,7 +4,7 @@ import { IDEES, chercherIdee } from "./idees.js";
 import * as A from "./atelier.js";
 import * as R from "./relier.js";
 import { fichierAgenda, lienGoogleAgenda } from "./rappel.js";
-import { quizLecon, quizRevision, quizMixte, creerQuestion, nouvelEtat, validerSeance, exemple, corriger, decouper, melanger } from "./quiz.js";
+import { quizLecon, quizRevision, quizMixte, creerQuestion, nouvelEtat, validerSeance, exemple, libelles, corriger, decouper, melanger } from "./quiz.js";
 
 // Premier nom de l'application. À ne pas changer : la progression enregistrée serait perdue.
 const CLE = "cinq-mots";
@@ -896,6 +896,7 @@ function jouer(etat, vus, { surEtape = () => {}, surReponse = () => {}, surFin }
     const q = etat.file.shift();
     const m = PAR_MOT.get(q.mot);
     const ex = q.phrase ?? exemple(m, q.second);
+    const reponses = libelles(q);
     const enonce = {
       sens: `<div class="carton"><p class="mot" style="--n:${m.mot.length}">${m.mot}</p><p class="nature">${nature(m)}${ecouter(m)}</p></div>`,
       mot: `<p class="enonce">${m.def}</p>`,
@@ -914,7 +915,7 @@ function jouer(etat, vus, { surEtape = () => {}, surReponse = () => {}, surFin }
         ${q.type === "ecrire" ? `<form class="ecrit"><input id="reponse" aria-label="Ta réponse" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="done">
           <button class="bouton">Valider</button><button type="button" class="lien" id="passer">Je ne sais plus</button></form>` : ""}
         <div class="choix">${q.choix.map((c, i) => `<button class="option ${q.type === "sens" ? "" : "terme"}" data-i="${i}">
-          <span>${q.type === "sens" ? PAR_MOT.get(c).def : c}</span></button>`).join("")}</div>
+          <span>${q.type === "sens" ? PAR_MOT.get(c).def : reponses[i]}</span></button>`).join("")}</div>
       </section>
       <div id="verdict" role="status"></div>`, { genre: "quiz" });
 
@@ -935,7 +936,8 @@ function jouer(etat, vus, { surEtape = () => {}, surReponse = () => {}, surFin }
       vue.querySelector("progress").value = etat.reussies;
       if (q.type === "trou") vue.querySelector(".enonce").innerHTML = typo(phrase(ex));
 
-      const rappel = q.type === "trou" ? m.def : phrase(progression.phrases[q.mot] ?? (m.ex || m.def));
+      // La réponse était accordée à la phrase : on rappelle le mot tel qu'il est dans le dictionnaire.
+      const rappel = q.type === "trou" ? `<b>${m.mot}</b><br>${m.def}` : phrase(progression.phrases[q.mot] ?? (m.ex || m.def));
       verdict(juste, titre, rappel, poser);
     };
     boutons.forEach((b) => b.addEventListener("click", () => choisir(b)));
